@@ -20,12 +20,21 @@ const errorHandler = (err, req, res, next) => {
     message = `Duplicate field value: '${value}' for field '${field}'. Please use a different value.`;
   }
 
-  // Mongoose validation error
-  if (err.name === 'ValidationError') {
+  // Mongoose validation error. Other libraries also use the name ValidationError.
+  if (err.name === 'ValidationError' && err.errors) {
     statusCode = 400;
     message = Object.values(err.errors)
       .map((e) => e.message)
       .join('. ');
+  }
+
+  if (
+    err.name === 'MongooseServerSelectionError' ||
+    err.name === 'MongoServerSelectionError'
+  ) {
+    statusCode = 503;
+    message =
+      'Database is unreachable. Confirm MONGO_URI on the server and that Atlas Network Access allows 0.0.0.0/0.';
   }
 
   // JWT errors

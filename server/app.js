@@ -4,12 +4,18 @@ const cors = require("cors");
 const morgan = require("morgan");
 const rateLimit = require("express-rate-limit");
 const errorHandler = require("./middleware/errorHandler");
+const connectDB = require("./config/db");
 
 const app = express();
+// Vercel is the first proxy. Required so express-rate-limit can read the real client IP.
 app.set("trust proxy", 1);
 
-// Security headers
-app.use(helmet());
+// The API is called from a different origin (the client Vercel project).
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+  }),
+);
 
 // CORS
 const allowedOrigins = [
@@ -69,6 +75,35 @@ app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 // Logger (dev only)
 if (process.env.NODE_ENV !== "production") app.use(morgan("dev"));
 
+// Health stays available even when the database is down.
+app.get("/api/health", async (req, res) => {
+  try {
+    await connectDB();
+    res.json({
+      success: true,
+      message: "Excellup API running",
+      database: "connected",
+    });
+  } catch (err) {
+    res.status(503).json({
+      success: false,
+      message: "Excellup API running but database is unavailable",
+      database: err.message,
+    });
+  }
+});
+
+// Vercel invokes this app per request and does not wait for server.js.
+app.use(async (req, res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    err.statusCode = 503;
+    next(err);
+  }
+});
+
 // Rate limiter for auth routes
 const authLimiter = rateLimit({
   windowMs: 1 * 60 * 1000, // 1 minute window
@@ -99,11 +134,6 @@ app.use("/api/dashboard", require("./routes/dashboardRoutes"));
 app.use("/api/reports", require("./routes/reportRoutes"));
 app.use("/api/lms", require("./routes/lmsRoutes"));
 app.use("/api/finance", require("./routes/financeRoutes"));
-
-// Health check
-app.get("/api/health", (req, res) =>
-  res.json({ success: true, message: "Excellup API running" }),
-);
 
 // 404
 app.use((req, res) =>

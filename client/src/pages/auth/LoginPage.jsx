@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useNavigate, Link } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
-import { Eye, EyeOff, GraduationCap, BookOpen, Users, Award } from 'lucide-react'
+import { Eye, EyeOff, BookOpen, Users, Award } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 export default function LoginPage() {
@@ -54,14 +54,13 @@ export default function LoginPage() {
     <div className="min-h-screen flex">
       {/* Left panel */}
       <div className="hidden lg:flex lg:w-1/2 bg-gradient-to-br from-primary-700 via-primary-600 to-primary-800 flex-col justify-center px-12 py-10">
-        <div className="flex items-center gap-3 mb-10">
-          <div className="w-12 h-12 bg-white/20 rounded-2xl flex items-center justify-center backdrop-blur-sm">
-            <GraduationCap className="w-7 h-7 text-white" />
-          </div>
-          <div>
-            <h1 className="text-white font-bold text-xl">Excellup</h1>
-            <p className="text-primary-200 text-sm">Coding Classes</p>
-          </div>
+        <div className="mb-10">
+          <img
+            src="/images/linear-dark.svg"
+            alt="Excellup"
+            className="h-9 w-auto object-contain mb-2"
+          />
+          <p className="text-primary-200 text-sm">Coding Classes</p>
         </div>
         <h2 className="text-white text-3xl font-bold mb-3 leading-tight">
           Empowering Education<br />Through Technology
@@ -92,14 +91,13 @@ export default function LoginPage() {
       <div className="flex-1 flex flex-col justify-center items-center px-6 py-10 bg-[#F8FAFC]">
         <div className="w-full max-w-md">
           {/* Mobile logo */}
-          <div className="flex lg:hidden items-center gap-3 mb-8 justify-center">
-            <div className="w-10 h-10 bg-primary-600 rounded-xl flex items-center justify-center">
-              <GraduationCap className="w-6 h-6 text-white" />
-            </div>
-            <div>
-              <p className="font-bold text-gray-900">Excellup Coding Classes</p>
-              <p className="text-xs text-gray-500">Balaghat, Madhya Pradesh</p>
-            </div>
+          <div className="flex flex-col items-center mb-8 lg:hidden">
+            <img
+              src="/images/linear-light.svg"
+              alt="Excellup Coding Classes"
+              className="h-8 w-auto object-contain mb-1.5"
+            />
+            <p className="text-xs text-gray-500">Coding Classes • Balaghat, Madhya Pradesh</p>
           </div>
 
           <h2 className="text-2xl font-bold text-gray-900 mb-1">Sign in to your account</h2>

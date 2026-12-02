@@ -33,6 +33,14 @@ const {
   exportReportCSV,
 } = require('../controllers/financeReportController');
 
+const {
+  getBranchProjects,
+  createBranchProject,
+  recordBranchPayment,
+  deleteBranchProject,
+  getPassbookLedger,
+} = require('../controllers/financeBranchController');
+
 // All Finance routes protected
 router.use(protect);
 
@@ -71,5 +79,12 @@ router.post('/income', createIncome);
 // Reports & Dashboard
 router.get('/reports/dashboard', getFinanceDashboardStats);
 router.get('/reports/export/:type', exportReportCSV);
+
+// Multi-Branch Operations & Bank Passbook Ledger
+router.get('/branches/projects', getBranchProjects);
+router.post('/branches/projects', createBranchProject);
+router.post('/branches/projects/:id/pay', recordBranchPayment);
+router.delete('/branches/projects/:id', deleteBranchProject);
+router.get('/ledger', getPassbookLedger);
 
 module.exports = router;

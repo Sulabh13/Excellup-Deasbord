@@ -4,9 +4,9 @@ const {
   register, login, logout, getMe,
   forgotPassword, resetPassword, changePassword,
 } = require('../controllers/authController');
-const { protect } = require('../middleware/auth');
+const { protect, authorize } = require('../middleware/auth');
 
-router.post('/register', protect, register); // admin creates users
+router.post('/register', protect, authorize('admin'), register); // admin creates users
 router.post('/login', login);
 router.post('/logout', protect, logout);
 router.get('/me', protect, getMe);

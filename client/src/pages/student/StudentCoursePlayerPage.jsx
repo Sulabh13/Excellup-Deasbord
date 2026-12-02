@@ -1,17 +1,20 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { lmsService } from '../../services'
 import {
-  ArrowLeft, CheckCircle, PlayCircle, Clock, ChevronRight,
-  ChevronLeft, Award, FileText, Download, CheckCircle2
+  Button, Card, Tabs, ErrorState, EmptyState
+} from '../../components/ui'
+import {
+  ArrowLeft, CheckCircle2, PlayCircle, Clock, ChevronRight,
+  ChevronLeft, Award, FileText, Calendar, ChevronDown, ChevronUp,
+  Maximize2, Minimize2
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 
-// Helper to extract YouTube video embed URL
 const getEmbedUrl = (url) => {
   if (!url) return ''
   if (url.includes('youtube.com/embed/')) return url
-  const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|\&v=)([^#\&\?]*).*/
+  const regExp = /^.*(youtu\.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=)([^#&?]*).*/
   const match = url.match(regExp)
   return match && match[2].length === 11
     ? `https://www.youtube.com/embed/${match[2]}?autoplay=0&rel=0`
@@ -24,56 +27,94 @@ export default function StudentCoursePlayerPage() {
   const [activeLecture, setActiveLecture] = useState(null)
   const [completedIds, setCompletedIds] = useState(new Set())
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [toggling, setToggling] = useState(false)
+  const [sideTab, setSideTab] = useState('curriculum')
+  const [theaterMode, setTheaterMode] = useState(false)
+  const [collapsedModules, setCollapsedModules] = useState({})
 
-  const loadCourse = async () => {
+  const loadCourse = useCallback(async () => {
     try {
       const res = await lmsService.getCourseById(id)
-      const payload = res.data.data
+      const payload = res.data?.data
       setData(payload)
       const compSet = new Set(payload.completedLectureIds || [])
       setCompletedIds(compSet)
 
       if (payload.lectures?.length > 0) {
-        // Find first incomplete lecture, or default to first
         const firstIncomplete = payload.lectures.find((l) => !compSet.has(l._id))
         setActiveLecture(firstIncomplete || payload.lectures[0])
       }
+      setError('')
     } catch {
-      toast.error('Failed to load course player')
+      setError('Failed to load this course. Please retry or return to My Learning.')
     } finally {
       setLoading(false)
     }
-  }
-
-  useEffect(() => {
-    loadCourse()
   }, [id])
 
+  useEffect(() => {
+    let active = true
+    Promise.resolve().then(() => {
+      if (active) loadCourse()
+    })
+    return () => { active = false }
+  }, [loadCourse])
+
   const handleMarkComplete = async (lectureId) => {
+    if (toggling) return
     const isAlready = completedIds.has(lectureId)
     const nextState = !isAlready
+    setToggling(true)
+
+    // Optimistic update
+    const prevSet = new Set(completedIds)
+    const nextSet = new Set(completedIds)
+    if (nextState) nextSet.add(lectureId)
+    else nextSet.delete(lectureId)
+    setCompletedIds(nextSet)
 
     try {
       await lmsService.updateProgress(lectureId, {
         isCompleted: nextState,
         lastWatchedTime: 0,
       })
-
-      const updated = new Set(completedIds)
-      if (nextState) {
-        updated.add(lectureId)
-        toast.success('Lecture marked as completed!')
-      } else {
-        updated.delete(lectureId)
-      }
-      setCompletedIds(updated)
+      toast.success(nextState ? 'Lesson marked as completed!' : 'Marked as incomplete')
     } catch {
+      setCompletedIds(prevSet)
       toast.error('Failed to update progress')
+    } finally {
+      setToggling(false)
     }
   }
 
   if (loading) {
-    return <div className="h-96 bg-gray-100 rounded-2xl animate-pulse" />
+    return (
+      <div className="space-y-4 animate-pulse">
+        <div className="h-8 bg-gray-200 rounded w-64" />
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 aspect-video bg-gray-200 rounded-2xl" />
+          <div className="h-96 bg-gray-200 rounded-2xl" />
+        </div>
+      </div>
+    )
+  }
+
+  if (error && !data) {
+    return (
+      <div className="space-y-4">
+        <Link to="/student/learning" className="text-gray-600 hover:text-gray-900 inline-flex items-center gap-1.5 text-xs font-semibold">
+          <ArrowLeft className="w-4 h-4" /> Back to My Learning
+        </Link>
+        <ErrorState
+          message={error}
+          onRetry={() => {
+            setLoading(true)
+            loadCourse()
+          }}
+        />
+      </div>
+    )
   }
 
   const { course, modules = [], lectures = [], assignments = [] } = data || {}
@@ -81,31 +122,106 @@ export default function StudentCoursePlayerPage() {
   const completedCount = completedIds.size
   const progressPercent = totalLectures > 0 ? Math.round((completedCount / totalLectures) * 100) : 0
 
-  // Prev / Next calculation
   const currentIndex = lectures.findIndex((l) => l._id === activeLecture?._id)
   const prevLecture = currentIndex > 0 ? lectures[currentIndex - 1] : null
   const nextLecture = currentIndex < lectures.length - 1 ? lectures[currentIndex + 1] : null
 
+  const moduleLecturesMap = {}
+  modules.forEach((m) => {
+    moduleLecturesMap[m._id] = lectures.filter((l) => (l.module?._id || l.module) === m._id)
+  })
+  const unassignedLectures = lectures.filter((l) => !l.module)
+
+  const toggleModule = (modId) => {
+    setCollapsedModules((prev) => ({ ...prev, [modId]: !prev[modId] }))
+  }
+
+  const renderLectureItem = (lec, idxLabel) => {
+    const isActive = activeLecture?._id === lec._id
+    const isCompleted = completedIds.has(lec._id)
+    return (
+      <button
+        key={lec._id}
+        type="button"
+        onClick={() => setActiveLecture(lec)}
+        aria-current={isActive ? 'true' : undefined}
+        className={`w-full text-left p-3 rounded-xl transition-colors flex items-start gap-3 ${
+          isActive
+            ? 'bg-primary-50 border border-primary-200'
+            : 'hover:bg-gray-50 border border-transparent'
+        }`}
+      >
+        <div className="mt-0.5 flex-shrink-0">
+          {isCompleted ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600" aria-hidden="true" />
+          ) : (
+            <PlayCircle
+              className={`w-4 h-4 ${isActive ? 'text-primary-600' : 'text-gray-400'}`}
+              aria-hidden="true"
+            />
+          )}
+        </div>
+        <div className="flex-1 min-w-0">
+          <p
+            className={`text-xs leading-snug line-clamp-2 ${
+              isActive ? 'text-primary-900 font-bold' : 'text-gray-800 font-medium'
+            }`}
+          >
+            {idxLabel}. {lec.title}
+          </p>
+          <span className="text-[11px] text-gray-500 mt-1 block">{lec.duration}</span>
+        </div>
+      </button>
+    )
+  }
+
   return (
     <div className="space-y-4 animate-fade-in">
-      {/* Top Bar */}
-      <div className="flex items-center justify-between">
-        <Link to="/student/learning" className="text-gray-500 hover:text-gray-900 flex items-center gap-1 text-xs font-semibold">
-          <ArrowLeft className="w-4 h-4" /> My Enrolled Courses
-        </Link>
-        <div className="flex items-center gap-3 text-xs">
-          <span className="text-gray-500">Progress: <strong>{completedCount}/{totalLectures} ({progressPercent}%)</strong></span>
-          <div className="w-24 h-2 bg-gray-200 rounded-full overflow-hidden">
-            <div className="h-full bg-emerald-600 rounded-full transition-all" style={{ width: `${progressPercent}%` }} />
+      {/* Focused Learning Header Bar */}
+      <div className="bg-white rounded-xl border border-gray-200/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <Link
+            to="/student/learning"
+            className="text-gray-600 hover:text-gray-900 inline-flex items-center gap-1.5 text-xs font-semibold flex-shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4" /> Courses
+          </Link>
+          <span className="text-gray-300 hidden sm:inline">/</span>
+          <p className="text-sm font-semibold text-gray-900 truncate hidden sm:block">{course?.title}</p>
+        </div>
+
+        <div className="flex items-center gap-3 text-xs ml-auto">
+          {progressPercent === 100 && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
+              <Award className="w-3.5 h-3.5" aria-hidden="true" /> Completed
+            </span>
+          )}
+          <span className="text-gray-600 tabular-nums">
+            <strong>{completedCount}/{totalLectures}</strong> ({progressPercent}%)
+          </span>
+          <div className="w-24 h-2 bg-gray-100 rounded-full overflow-hidden hidden sm:block">
+            <div
+              className="h-full bg-emerald-600 rounded-full transition-all"
+              style={{ width: `${progressPercent}%` }}
+            />
           </div>
+          <Button
+            variant="ghost"
+            size="xs"
+            leftIcon={theaterMode ? Minimize2 : Maximize2}
+            onClick={() => setTheaterMode((v) => !v)}
+            className="hidden lg:inline-flex"
+          >
+            {theaterMode ? 'Show Sidebar' : 'Focus Mode'}
+          </Button>
         </div>
       </div>
 
-      {/* Main Learning Interface */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left Column: Video Player & Controls */}
-        <div className="lg:col-span-2 space-y-4">
-          <div className="card p-0 overflow-hidden bg-black rounded-2xl aspect-video relative flex items-center justify-center">
+      {/* Main Split Workspace */}
+      <div className={`grid grid-cols-1 gap-6 ${theaterMode ? 'lg:grid-cols-1' : 'lg:grid-cols-3'}`}>
+        {/* Video & Lesson Controls */}
+        <div className={`${theaterMode ? '' : 'lg:col-span-2'} space-y-4`}>
+          <div className="overflow-hidden bg-slate-950 rounded-2xl aspect-video relative flex items-center justify-center shadow-card">
             {activeLecture?.videoUrl ? (
               activeLecture.videoType === 'youtube' || activeLecture.videoUrl.includes('youtu') ? (
                 <iframe
@@ -124,100 +240,171 @@ export default function StudentCoursePlayerPage() {
                 />
               )
             ) : (
-              <p className="text-gray-400 text-sm">Select a lecture from the curriculum sidebar to start watching.</p>
+              <p className="text-gray-400 text-sm px-4 text-center">
+                Select a lecture from the curriculum to start watching.
+              </p>
             )}
           </div>
 
-          {/* Lecture Info & Navigation Controls */}
           {activeLecture && (
-            <div className="card p-5 space-y-4">
+            <Card className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-4">
-                <div>
-                  <span className="text-[10px] font-bold text-primary-600 uppercase tracking-wide">
-                    {course?.title}
+                <div className="min-w-0">
+                  <span className="text-[11px] font-bold text-primary-600 uppercase tracking-wider">
+                    Lesson {currentIndex + 1} of {totalLectures}
                   </span>
-                  <h2 className="text-xl font-bold text-gray-900 mt-0.5">{activeLecture.title}</h2>
-                  <p className="text-xs text-gray-400 mt-0.5 flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5" /> Duration: {activeLecture.duration}
+                  <h1 className="text-lg sm:text-xl font-bold text-gray-900 mt-0.5">{activeLecture.title}</h1>
+                  <p className="text-xs text-gray-500 mt-1 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5" aria-hidden="true" /> Duration: {activeLecture.duration}
                   </p>
                 </div>
-                <button
+
+                <Button
+                  variant={completedIds.has(activeLecture._id) ? 'success' : 'primary'}
+                  size="sm"
+                  leftIcon={CheckCircle2}
+                  loading={toggling}
                   onClick={() => handleMarkComplete(activeLecture._id)}
-                  className={`btn py-2 px-4 text-xs font-bold flex items-center gap-2 self-start ${
-                    completedIds.has(activeLecture._id)
-                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
-                      : 'btn-primary'
-                  }`}
+                  className="self-start flex-shrink-0"
                 >
-                  <CheckCircle2 className="w-4 h-4" />
-                  {completedIds.has(activeLecture._id) ? 'Completed ✓' : 'Mark as Completed'}
-                </button>
+                  {completedIds.has(activeLecture._id) ? 'Completed' : 'Mark Complete'}
+                </Button>
               </div>
 
-              {/* Description */}
               {activeLecture.description && (
-                <p className="text-xs text-gray-600 leading-relaxed">{activeLecture.description}</p>
+                <div className="bg-gray-50 rounded-xl p-4 text-xs sm:text-sm text-gray-700 leading-relaxed whitespace-pre-line">
+                  {activeLecture.description}
+                </div>
               )}
 
-              {/* Prev / Next Buttons */}
-              <div className="flex items-center justify-between pt-2">
-                <button
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  leftIcon={ChevronLeft}
                   disabled={!prevLecture}
                   onClick={() => setActiveLecture(prevLecture)}
-                  className="btn-secondary py-2 text-xs flex items-center gap-1 disabled:opacity-40"
                 >
-                  <ChevronLeft className="w-4 h-4" /> Previous Lecture
-                </button>
-                <button
+                  Previous Lesson
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  rightIcon={ChevronRight}
                   disabled={!nextLecture}
                   onClick={() => setActiveLecture(nextLecture)}
-                  className="btn-primary py-2 text-xs flex items-center gap-1 disabled:opacity-40"
                 >
-                  Next Lecture <ChevronRight className="w-4 h-4" />
-                </button>
+                  Next Lesson
+                </Button>
               </div>
-            </div>
+            </Card>
           )}
         </div>
 
-        {/* Right Column: Course Curriculum Playlist */}
-        <div className="space-y-4">
-          <div className="card p-4 space-y-3">
-            <h3 className="font-bold text-gray-900 text-sm">Course Curriculum</h3>
-            <p className="text-xs text-gray-400">{totalLectures} video lessons in this course</p>
+        {/* Curriculum & Assignments Panel */}
+        <div className={theaterMode ? 'max-w-3xl' : ''}>
+          <Card className="p-4 space-y-4">
+            <Tabs
+              activeTab={sideTab}
+              onChange={setSideTab}
+              tabs={[
+                { id: 'curriculum', label: 'Curriculum', count: totalLectures },
+                { id: 'assignments', label: 'Assignments', count: assignments.length },
+              ]}
+            />
 
-            <div className="divide-y divide-gray-100 max-h-[600px] overflow-y-auto">
-              {lectures.map((lec, idx) => {
-                const isActive = activeLecture?._id === lec._id
-                const isCompleted = completedIds.has(lec._id)
-                return (
-                  <div
-                    key={lec._id}
-                    onClick={() => setActiveLecture(lec)}
-                    className={`p-3 rounded-xl cursor-pointer transition-all flex items-start gap-3 my-1 ${
-                      isActive
-                        ? 'bg-primary-50 border border-primary-200'
-                        : 'hover:bg-gray-50'
-                    }`}
-                  >
-                    <div className="mt-0.5">
-                      {isCompleted ? (
-                        <CheckCircle className="w-4 h-4 text-emerald-600 flex-shrink-0" />
-                      ) : (
-                        <PlayCircle className={`w-4 h-4 flex-shrink-0 ${isActive ? 'text-primary-600' : 'text-gray-400'}`} />
+            {sideTab === 'curriculum' ? (
+              <div className="max-h-[600px] overflow-y-auto space-y-3 pr-1">
+                {modules.map((mod) => {
+                  const modLectures = moduleLecturesMap[mod._id] || []
+                  if (modLectures.length === 0) return null
+                  const doneInMod = modLectures.filter((l) => completedIds.has(l._id)).length
+                  const isCollapsed = Boolean(collapsedModules[mod._id])
+
+                  return (
+                    <div key={mod._id} className="border border-gray-200/80 rounded-xl overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => toggleModule(mod._id)}
+                        className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 bg-gray-50 hover:bg-gray-100/80 text-left transition-colors"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-gray-900 truncate">{mod.title}</p>
+                          <p className="text-[11px] text-gray-500 tabular-nums">
+                            {doneInMod} / {modLectures.length} completed
+                          </p>
+                        </div>
+                        {isCollapsed ? (
+                          <ChevronDown className="w-4 h-4 text-gray-500 flex-shrink-0" />
+                        ) : (
+                          <ChevronUp className="w-4 h-4 text-gray-500 flex-shrink-0" />
+                        )}
+                      </button>
+                      {!isCollapsed && (
+                        <div className="p-1.5 space-y-1 bg-white">
+                          {modLectures.map((lec, i) => renderLectureItem(lec, i + 1))}
+                        </div>
                       )}
                     </div>
-                    <div className="flex-1 min-w-0">
-                      <p className={`text-xs font-semibold leading-tight line-clamp-2 ${isActive ? 'text-primary-900 font-bold' : 'text-gray-800'}`}>
-                        {idx + 1}. {lec.title}
+                  )
+                })}
+
+                {unassignedLectures.length > 0 && (
+                  <div className="space-y-1">
+                    {modules.length > 0 && (
+                      <p className="text-[11px] font-bold text-gray-500 uppercase tracking-wider px-2 pt-1">
+                        General Lessons
                       </p>
-                      <span className="text-[10px] text-gray-400 mt-1 block">{lec.duration}</span>
+                    )}
+                    <div className="space-y-1">
+                      {unassignedLectures.map((lec, i) => renderLectureItem(lec, i + 1))}
                     </div>
                   </div>
-                )
-              })}
-            </div>
-          </div>
+                )}
+
+                {totalLectures === 0 && (
+                  <EmptyState
+                    icon={PlayCircle}
+                    title="No lectures published yet"
+                    description="Check back soon as your instructor adds video lessons."
+                    compact
+                  />
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-[600px] overflow-y-auto">
+                {assignments.length === 0 ? (
+                  <EmptyState
+                    icon={FileText}
+                    title="No assignments yet"
+                    description="Course assignments will appear here once added."
+                    compact
+                  />
+                ) : (
+                  assignments.map((a) => (
+                    <div key={a._id} className="p-3.5 rounded-xl bg-gray-50 border border-gray-100 space-y-2">
+                      <div className="flex items-start gap-2.5">
+                        <FileText className="w-4 h-4 text-primary-600 flex-shrink-0 mt-0.5" aria-hidden="true" />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-gray-900">{a.title}</p>
+                          <p className="text-[11px] text-gray-500 flex items-center gap-1 mt-0.5">
+                            <Calendar className="w-3 h-3" aria-hidden="true" />
+                            Due {new Date(a.deadline).toLocaleDateString('en-IN')} • Max {a.maxMarks} marks
+                          </p>
+                        </div>
+                      </div>
+                      <Link
+                        to="/student/assignments"
+                        className="text-xs font-semibold text-primary-600 hover:underline inline-block"
+                      >
+                        Submit in Assignments →
+                      </Link>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </Card>
         </div>
       </div>
     </div>

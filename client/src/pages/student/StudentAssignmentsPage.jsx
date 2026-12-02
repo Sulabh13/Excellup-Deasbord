@@ -1,137 +1,175 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { lmsService } from '../../services'
-import Modal from '../../components/ui/Modal'
+import {
+  PageHeader, Card, Modal, Tabs, StatusBadge, Button, Textarea,
+  LoadingSkeleton, ErrorState, EmptyState
+} from '../../components/ui'
 import { useForm } from 'react-hook-form'
-import { FileText, Calendar, CheckCircle2, Clock, Upload, Award } from 'lucide-react'
+import { FileText, Calendar, Upload } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 export default function StudentAssignmentsPage() {
   const [assignments, setAssignments] = useState([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [filterTab, setFilterTab] = useState('all')
+  const [submitting, setSubmitting] = useState(false)
   const [submitModal, setSubmitModal] = useState({ open: false, assignment: null })
 
-  const { register, handleSubmit, reset } = useForm()
+  const { register, handleSubmit, reset, formState: { errors } } = useForm()
 
-  const loadAssignments = async () => {
-    setLoading(true)
+  const loadAssignments = useCallback(async () => {
     try {
       const res = await lmsService.getAllAssignments()
-      setAssignments(res.data.data || [])
+      setAssignments(res.data?.data || [])
+      setError('')
     } catch {
-      toast.error('Failed to load assignments')
+      setError('Failed to load assignments. Please retry.')
     } finally {
       setLoading(false)
     }
-  }
-
-  useEffect(() => {
-    loadAssignments()
   }, [])
 
+  useEffect(() => {
+    let active = true
+    Promise.resolve().then(() => {
+      if (active) loadAssignments()
+    })
+    return () => { active = false }
+  }, [loadAssignments])
+
   const openSubmit = (asg) => {
-    reset()
-    if (asg.mySubmission) {
-      reset({ submissionText: asg.mySubmission.submissionText })
-    }
+    reset({ submissionText: asg.mySubmission?.submissionText || '' })
     setSubmitModal({ open: true, assignment: asg })
   }
 
   const onSubmit = async (data) => {
+    setSubmitting(true)
     try {
       await lmsService.submitAssignment(submitModal.assignment._id, data)
       toast.success('Assignment submitted successfully!')
       setSubmitModal({ open: false, assignment: null })
+      setLoading(true)
       loadAssignments()
     } catch (err) {
       toast.error(err.response?.data?.message || 'Submission failed')
+    } finally {
+      setSubmitting(false)
     }
   }
 
+  const pendingList = assignments.filter((a) => !a.mySubmission)
+  const submittedList = assignments.filter((a) => a.mySubmission && a.mySubmission.status !== 'Evaluated')
+  const gradedList = assignments.filter((a) => a.mySubmission?.status === 'Evaluated')
+
+  const visibleList =
+    filterTab === 'pending'
+      ? pendingList
+      : filterTab === 'submitted'
+        ? submittedList
+        : filterTab === 'graded'
+          ? gradedList
+          : assignments
+
   return (
     <div className="space-y-6 animate-fade-in">
-      <div>
-        <h1 className="text-2xl font-bold text-gray-900">Assignments & Tasks</h1>
-        <p className="text-gray-500 text-sm">Submit your homework and practical coding assignments for evaluation</p>
-      </div>
+      <PageHeader
+        title="Assignments & Tasks"
+        description="Submit your homework and coding assignments for teacher evaluation."
+        breadcrumbs={[{ label: 'Student', to: '/student' }, { label: 'Assignments' }]}
+      />
+
+      <Tabs
+        activeTab={filterTab}
+        onChange={setFilterTab}
+        tabs={[
+          { id: 'all', label: 'All', count: assignments.length },
+          { id: 'pending', label: 'Pending', count: pendingList.length },
+          { id: 'submitted', label: 'Submitted', count: submittedList.length },
+          { id: 'graded', label: 'Graded', count: gradedList.length },
+        ]}
+      />
 
       {loading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 animate-pulse">
-          {[...Array(3)].map((_, i) => (
-            <div key={i} className="h-48 bg-gray-200 rounded-2xl" />
-          ))}
-        </div>
-      ) : assignments.length === 0 ? (
-        <div className="card p-12 text-center text-gray-400">
-          <FileText className="w-12 h-12 mx-auto mb-3 opacity-30 text-primary-500" />
-          <h3 className="text-base font-semibold text-gray-700">No pending assignments</h3>
-          <p className="text-sm text-gray-400 mt-1">You are all caught up on your course coursework!</p>
-        </div>
+        <LoadingSkeleton variant="cards" rows={3} />
+      ) : error ? (
+        <ErrorState
+          message={error}
+          onRetry={() => {
+            setLoading(true)
+            loadAssignments()
+          }}
+        />
+      ) : visibleList.length === 0 ? (
+        <Card>
+          <EmptyState
+            icon={FileText}
+            title="No assignments in this category"
+            description="You are caught up on coursework here."
+          />
+        </Card>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {assignments.map((asg) => {
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {visibleList.map((asg) => {
             const sub = asg.mySubmission
-            const isSubmitted = !!sub
+            const isSubmitted = Boolean(sub)
             const isEvaluated = sub?.status === 'Evaluated'
 
             return (
-              <div key={asg._id} className="card p-5 flex flex-col justify-between hover:shadow-lg transition-all space-y-4">
+              <Card key={asg._id} className="flex flex-col justify-between space-y-4">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-bold text-primary-600 bg-primary-50 px-2 py-0.5 rounded">
+                    <span className="text-[11px] font-semibold text-primary-700 bg-primary-50 px-2.5 py-0.5 rounded-full truncate">
                       {asg.course?.title || 'Assignment'}
                     </span>
-                    {sub ? (
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${isEvaluated ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'}`}>
-                        {sub.status}
-                      </span>
-                    ) : (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-800">
-                        Pending Submission
-                      </span>
-                    )}
+                    <StatusBadge
+                      status={isEvaluated ? 'graded' : isSubmitted ? 'submitted' : 'pending'}
+                      label={isEvaluated ? 'Graded' : isSubmitted ? sub.status : 'Pending'}
+                    />
                   </div>
-
                   <h3 className="font-bold text-gray-900 text-base">{asg.title}</h3>
-                  <p className="text-xs text-gray-600 line-clamp-3 leading-relaxed">{asg.instructions}</p>
+                  <p className="text-xs text-gray-600 line-clamp-3 leading-relaxed">
+                    {asg.instructions || 'No extra instructions provided.'}
+                  </p>
                 </div>
 
-                {/* Feedback or Grade box */}
                 {isEvaluated && (
                   <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs space-y-1">
-                    <div className="flex items-center justify-between font-bold text-emerald-800">
-                      <span>Score Awarded:</span>
-                      <span>{sub.marksObtained} / {asg.maxMarks} Marks</span>
+                    <div className="flex items-center justify-between font-bold text-emerald-900 tabular-nums">
+                      <span>Score Awarded</span>
+                      <span>{sub.marksObtained} / {asg.maxMarks}</span>
                     </div>
-                    {sub.feedback && <p className="text-gray-600 italic">Teacher Feedback: "{sub.feedback}"</p>}
+                    {sub.feedback && (
+                      <p className="text-gray-700 italic">Feedback: &ldquo;{sub.feedback}&rdquo;</p>
+                    )}
                   </div>
                 )}
 
                 <div className="pt-3 border-t border-gray-100 space-y-3 text-xs">
                   <div className="flex items-center justify-between text-gray-500">
-                    <span className="flex items-center gap-1 text-amber-700 font-medium">
-                      <Calendar className="w-3.5 h-3.5" /> Due: {new Date(asg.deadline).toLocaleDateString('en-IN')}
+                    <span className="flex items-center gap-1 text-amber-800 font-medium">
+                      <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
+                      Due {new Date(asg.deadline).toLocaleDateString('en-IN')}
                     </span>
-                    <span className="font-bold text-gray-700">Max: {asg.maxMarks}</span>
+                    <span className="font-semibold text-gray-800 tabular-nums">Max: {asg.maxMarks}</span>
                   </div>
 
-                  <button
+                  <Button
+                    variant={isSubmitted ? 'secondary' : 'primary'}
+                    size="sm"
+                    leftIcon={Upload}
+                    className="w-full"
                     onClick={() => openSubmit(asg)}
-                    className={`w-full py-2 px-3 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 transition-all ${
-                      isSubmitted
-                        ? 'btn-secondary'
-                        : 'btn-primary'
-                    }`}
                   >
-                    <Upload className="w-3.5 h-3.5" /> {isSubmitted ? 'Edit Submission' : 'Submit Assignment'}
-                  </button>
+                    {isSubmitted ? 'Edit Submission' : 'Submit Assignment'}
+                  </Button>
                 </div>
-              </div>
+              </Card>
             )
           })}
         </div>
       )}
 
-      {/* Submit Assignment Modal */}
       <Modal
         isOpen={submitModal.open}
         onClose={() => setSubmitModal({ open: false, assignment: null })}
@@ -139,23 +177,25 @@ export default function StudentAssignmentsPage() {
         size="md"
       >
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-          <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-1">
-              Your Solution / Answers / Code Links *
-            </label>
-            <textarea
-              {...register('submissionText', { required: 'Please provide submission details or links' })}
-              className="input-field min-h-[120px]"
-              placeholder="Paste your GitHub repository URL, Google Drive link, or text answer here..."
-            />
-          </div>
+          <Textarea
+            label="Your Solution / Answers / Code Links"
+            required
+            rows={5}
+            placeholder="Paste your GitHub repository URL, Google Drive link, or written answer..."
+            error={errors.submissionText?.message}
+            {...register('submissionText', { required: 'Please provide your submission details or link' })}
+          />
           <div className="flex gap-3 pt-2">
-            <button type="button" onClick={() => setSubmitModal({ open: false, assignment: null })} className="btn-secondary flex-1">
+            <Button
+              variant="secondary"
+              onClick={() => setSubmitModal({ open: false, assignment: null })}
+              className="flex-1"
+            >
               Cancel
-            </button>
-            <button type="submit" className="btn-primary flex-1">
+            </Button>
+            <Button type="submit" variant="primary" loading={submitting} className="flex-1">
               Submit Task
-            </button>
+            </Button>
           </div>
         </form>
       </Modal>

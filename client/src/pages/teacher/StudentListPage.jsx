@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback } from 'react'
 import { batchService } from '../../services'
-import SearchInput from '../../components/ui/SearchInput'
+import {
+  PageHeader, Card, DataTable, SearchInput, StatusBadge
+} from '../../components/ui'
 import { GraduationCap } from 'lucide-react'
 import toast from 'react-hot-toast'
 
@@ -9,70 +11,169 @@ export default function StudentListPage() {
   const [batchId, setBatchId] = useState('')
   const [students, setStudents] = useState([])
   const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
   const [search, setSearch] = useState('')
 
-  useEffect(() => { batchService.getAll().then(r => setBatches(r.data.data || [])) }, [])
+  useEffect(() => {
+    batchService
+      .getAll()
+      .then((r) => {
+        const list = r.data?.data || []
+        setBatches(list)
+        if (list.length > 0) setBatchId(list[0]._id)
+      })
+      .catch(() => toast.error('Failed to load batches'))
+  }, [])
+
+  const loadStudents = useCallback(async () => {
+    if (!batchId) return
+    try {
+      const r = await batchService.getStudents(batchId)
+      const raw = r.data?.data || []
+      const normalized = raw
+        .map((item) => {
+          const stu = item.student && typeof item.student === 'object' ? item.student : item
+          if (!stu?._id) return null
+          return {
+            _id: stu._id,
+            name: stu.name || 'Student',
+            studentId: stu.studentId || '—',
+            email: stu.email || '—',
+            isActive: stu.isActive !== false,
+            enrollmentDate: item.enrollmentDate,
+          }
+        })
+        .filter(Boolean)
+      setStudents(normalized)
+      setError('')
+    } catch {
+      setError('Failed to load student roster. Please retry.')
+    } finally {
+      setLoading(false)
+    }
+  }, [batchId])
 
   useEffect(() => {
     if (!batchId) return
-    setLoading(true)
-    batchService.getStudents(batchId)
-      .then(r => setStudents(r.data.data || []))
-      .catch(() => toast.error('Failed to load students'))
-      .finally(() => setLoading(false))
-  }, [batchId])
+    let active = true
+    Promise.resolve().then(() => {
+      if (active) {
+        setLoading(true)
+        loadStudents()
+      }
+    })
+    return () => { active = false }
+  }, [batchId, loadStudents])
 
-  const filtered = students.filter(s => s.name?.toLowerCase().includes(search.toLowerCase()) || s.studentId?.toLowerCase().includes(search.toLowerCase()))
+  const filtered = students.filter(
+    (s) =>
+      s.name.toLowerCase().includes(search.toLowerCase()) ||
+      s.studentId.toLowerCase().includes(search.toLowerCase()) ||
+      s.email.toLowerCase().includes(search.toLowerCase())
+  )
+
+  const columns = [
+    {
+      key: 'idx',
+      label: '#',
+      className: 'text-gray-400 text-xs tabular-nums w-10',
+      render: (_, idx) => idx + 1,
+    },
+    {
+      key: 'name',
+      label: 'Student',
+      render: (s) => (
+        <div className="flex items-center gap-3">
+          <div className="w-8 h-8 rounded-full bg-primary-50 text-primary-700 flex items-center justify-center font-semibold text-xs flex-shrink-0">
+            {s.name[0]?.toUpperCase() || 'S'}
+          </div>
+          <div className="min-w-0">
+            <p className="font-medium text-gray-900 truncate">{s.name}</p>
+            <p className="text-xs text-gray-500 sm:hidden font-mono">{s.studentId}</p>
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'studentId',
+      label: 'Student ID',
+      headerClassName: 'hidden sm:table-cell',
+      className: 'hidden sm:table-cell font-mono text-xs text-gray-600',
+    },
+    {
+      key: 'email',
+      label: 'Email',
+      headerClassName: 'hidden md:table-cell',
+      className: 'hidden md:table-cell text-gray-600',
+    },
+    {
+      key: 'status',
+      label: 'Status',
+      render: (s) => <StatusBadge status={s.isActive ? 'active' : 'inactive'} />,
+    },
+  ]
 
   return (
     <div className="space-y-6 animate-fade-in">
-      <h1 className="text-2xl font-bold text-gray-900">Student List</h1>
-      <div className="card p-4">
+      <PageHeader
+        title="My Students"
+        description="Searchable student directory across your assigned batches."
+        breadcrumbs={[{ label: 'Teacher', to: '/teacher' }, { label: 'My Students' }]}
+      />
+
+      <Card className="p-4">
         <div className="flex flex-col sm:flex-row gap-3">
-          <select className="input-field w-auto" value={batchId} onChange={e => setBatchId(e.target.value)}>
+          <select
+            aria-label="Select batch"
+            className="input-field sm:w-64"
+            value={batchId}
+            onChange={(e) => setBatchId(e.target.value)}
+          >
             <option value="">Select Batch</option>
-            {batches.map(b => <option key={b._id} value={b._id}>{b.name}</option>)}
+            {batches.map((b) => (
+              <option key={b._id} value={b._id}>
+                {b.name} ({b.batchCode})
+              </option>
+            ))}
           </select>
-          <div className="flex-1"><SearchInput value={search} onChange={setSearch} placeholder="Search students..." /></div>
+          <div className="flex-1">
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="Search by name, Student ID, or email..."
+              ariaLabel="Search students"
+            />
+          </div>
         </div>
-      </div>
-      <div className="card p-0 overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead className="bg-gray-50 border-b border-gray-100">
-              <tr>
-                <th className="table-header">#</th>
-                <th className="table-header">Student</th>
-                <th className="table-header hidden sm:table-cell">Student ID</th>
-                <th className="table-header hidden md:table-cell">Email</th>
-                <th className="table-header">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-50">
-              {loading ? [...Array(5)].map((_, i) => <tr key={i}><td colSpan={5}><div className="h-10 skeleton m-3" /></td></tr>)
-                : !batchId
-                  ? <tr><td colSpan={5} className="text-center py-10 text-gray-400">Select a batch to view students</td></tr>
-                  : filtered.length === 0
-                    ? <tr><td colSpan={5} className="text-center py-10 text-gray-400"><GraduationCap className="w-10 h-10 mx-auto mb-2 opacity-30" />No students found</td></tr>
-                    : filtered.map((s, i) => (
-                      <tr key={s._id} className="hover:bg-gray-50/50">
-                        <td className="table-cell text-gray-400 w-12">{i + 1}</td>
-                        <td className="table-cell">
-                          <div className="flex items-center gap-3">
-                            <div className="w-8 h-8 rounded-full bg-primary-100 flex items-center justify-center text-primary-700 font-semibold text-sm flex-shrink-0">{s.name[0]}</div>
-                            <p className="font-medium text-gray-900">{s.name}</p>
-                          </div>
-                        </td>
-                        <td className="table-cell hidden sm:table-cell font-mono text-xs text-gray-500">{s.studentId || '—'}</td>
-                        <td className="table-cell hidden md:table-cell text-gray-500">{s.email}</td>
-                        <td className="table-cell">{s.isActive ? <span className="badge badge-green">Active</span> : <span className="badge badge-red">Inactive</span>}</td>
-                      </tr>
-                    ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      </Card>
+
+      <DataTable
+        columns={columns}
+        data={filtered}
+        loading={loading}
+        error={error}
+        onRetry={() => {
+          setLoading(true)
+          loadStudents()
+        }}
+        emptyState={{
+          icon: GraduationCap,
+          title: batchId ? 'No students found' : 'Select a batch',
+          description: batchId
+            ? 'No students match your search in this batch.'
+            : 'Choose a batch above to view enrolled students.',
+        }}
+        mobileRender={(s) => (
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="font-semibold text-gray-900 text-sm truncate">{s.name}</p>
+              <p className="text-xs font-mono text-gray-500">{s.studentId}</p>
+              <p className="text-xs text-gray-500 truncate">{s.email}</p>
+            </div>
+            <StatusBadge status={s.isActive ? 'active' : 'inactive'} />
+          </div>
+        )}
+      />
     </div>
   )
 }
-

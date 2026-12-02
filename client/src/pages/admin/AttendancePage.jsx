@@ -1,6 +1,9 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { attendanceService, batchService } from '../../services'
-import { Download } from 'lucide-react'
+import {
+  PageHeader, Card, StatsCard, DataTable, StatusBadge, Button, EmptyState
+} from '../../components/ui'
+import { Download, ClipboardList, Users, CheckCircle2, XCircle, Clock } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 export default function AttendancePage() {
@@ -8,95 +11,189 @@ export default function AttendancePage() {
   const [records, setRecords] = useState([])
   const [summary, setSummary] = useState(null)
   const [loading, setLoading] = useState(false)
-  const [filters, setFilters] = useState({ batchId: '', date: new Date().toISOString().slice(0, 10) })
+  const [error, setError] = useState('')
+  const [exporting, setExporting] = useState(false)
+  const [filters, setFilters] = useState(() => ({
+    batchId: '',
+    date: new Date().toISOString().slice(0, 10),
+  }))
 
-  useEffect(() => { batchService.getAll().then(r => setBatches(r.data.data || [])) }, [])
+  useEffect(() => {
+    batchService.getAll().then((r) => setBatches(r.data.data || [])).catch(() => {})
+  }, [])
 
-  const fetchAttendance = async () => {
+  const fetchAttendance = useCallback(async () => {
     if (!filters.batchId || !filters.date) return
-    setLoading(true)
     try {
       const r = await attendanceService.getByBatchDate(filters.batchId, filters.date)
       setRecords(r.data.data?.records || [])
       setSummary(r.data.data?.summary || null)
-    } catch { toast.error('Failed to load attendance') }
-    finally { setLoading(false) }
-  }
+      setError('')
+    } catch {
+      setError('Failed to load attendance records. Please retry.')
+    } finally {
+      setLoading(false)
+    }
+  }, [filters.batchId, filters.date])
 
-  useEffect(() => { if (filters.batchId && filters.date) fetchAttendance() }, [filters])
+  useEffect(() => {
+    if (!filters.batchId || !filters.date) return
+    let active = true
+    Promise.resolve().then(() => {
+      if (active) {
+        setLoading(true)
+        fetchAttendance()
+      }
+    })
+    return () => { active = false }
+  }, [fetchAttendance, filters.batchId, filters.date])
 
   const handleExport = async () => {
+    setExporting(true)
     try {
       const r = await attendanceService.exportCSV({ batchId: filters.batchId })
       const url = URL.createObjectURL(new Blob([r.data]))
-      const a = document.createElement('a'); a.href = url; a.download = 'attendance.csv'; a.click()
-    } catch { toast.error('Export failed') }
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `attendance-${filters.date}.csv`
+      a.click()
+      URL.revokeObjectURL(url)
+      toast.success('Attendance CSV exported')
+    } catch {
+      toast.error('Export failed')
+    } finally {
+      setExporting(false)
+    }
   }
 
-  const statusColor = { present: 'badge-green', absent: 'badge-red', late: 'badge-yellow' }
+  const columns = [
+    {
+      key: 'student',
+      label: 'Student',
+      render: (r) => (
+        <div>
+          <p className="font-medium text-gray-900">{r.student?.name || 'Student'}</p>
+          <p className="font-mono text-xs text-gray-500 sm:hidden">{r.student?.studentId || '—'}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'studentId',
+      label: 'Student ID',
+      headerClassName: 'hidden sm:table-cell',
+      className: 'hidden sm:table-cell font-mono text-xs text-gray-600',
+      render: (r) => r.student?.studentId || '—',
+    },
+    {
+      key: 'status',
+      label: 'Status',
+      render: (r) => <StatusBadge status={r.status} />,
+    },
+    {
+      key: 'remark',
+      label: 'Remark',
+      headerClassName: 'hidden md:table-cell',
+      className: 'hidden md:table-cell text-gray-500',
+      render: (r) => r.remark || '—',
+    },
+    {
+      key: 'markedBy',
+      label: 'Marked By',
+      headerClassName: 'hidden md:table-cell',
+      className: 'hidden md:table-cell text-gray-500',
+      render: (r) => r.markedBy?.name || '—',
+    },
+  ]
 
   return (
     <div className="space-y-6 animate-fade-in">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <h1 className="text-2xl font-bold text-gray-900">Attendance</h1>
-        <button onClick={handleExport} disabled={!filters.batchId} className="btn-secondary flex items-center gap-2 self-start disabled:opacity-50">
-          <Download className="w-4 h-4" /> Export CSV
-        </button>
-      </div>
+      <PageHeader
+        title="Attendance Log"
+        description="Inspect batch-wise daily attendance records and export CSV logs."
+        breadcrumbs={[{ label: 'Admin', to: '/admin' }, { label: 'Attendance' }]}
+        actions={
+          <Button
+            variant="secondary"
+            size="md"
+            leftIcon={Download}
+            disabled={!filters.batchId}
+            loading={exporting}
+            onClick={handleExport}
+          >
+            Export CSV
+          </Button>
+        }
+      />
 
-      <div className="card p-4">
-        <div className="flex flex-col sm:flex-row gap-3">
-          <select className="input-field" value={filters.batchId} onChange={e => setFilters(f => ({ ...f, batchId: e.target.value }))}>
-            <option value="">Select Batch</option>
-            {batches.map(b => <option key={b._id} value={b._id}>{b.name}</option>)}
+      <Card className="p-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <select
+            aria-label="Select batch"
+            className="input-field"
+            value={filters.batchId}
+            onChange={(e) => setFilters((f) => ({ ...f, batchId: e.target.value }))}
+          >
+            <option value="">Select Batch...</option>
+            {batches.map((b) => (
+              <option key={b._id} value={b._id}>
+                {b.name} ({b.batchCode})
+              </option>
+            ))}
           </select>
-          <input type="date" className="input-field" value={filters.date} onChange={e => setFilters(f => ({ ...f, date: e.target.value }))} />
+          <input
+            type="date"
+            aria-label="Select date"
+            className="input-field"
+            value={filters.date}
+            onChange={(e) => setFilters((f) => ({ ...f, date: e.target.value }))}
+          />
         </div>
-      </div>
+      </Card>
 
-      {summary && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-          {[['Total', summary.total, 'bg-gray-100 text-gray-700'], ['Present', summary.present, 'bg-green-100 text-green-700'], ['Absent', summary.absent, 'bg-red-100 text-red-700'], ['Late', summary.late, 'bg-yellow-100 text-yellow-700']].map(([label, val, cls]) => (
-            <div key={label} className={`rounded-xl p-4 text-center ${cls}`}>
-              <p className="text-2xl font-bold">{val}</p>
-              <p className="text-sm font-medium">{label}</p>
-            </div>
-          ))}
+      {summary && filters.batchId && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <StatsCard title="Total Marked" value={summary.total ?? 0} icon={Users} color="purple" />
+          <StatsCard title="Present" value={summary.present ?? 0} icon={CheckCircle2} color="green" />
+          <StatsCard title="Absent" value={summary.absent ?? 0} icon={XCircle} color="red" />
+          <StatsCard title="Late" value={summary.late ?? 0} icon={Clock} color="orange" />
         </div>
       )}
 
-      <div className="card p-0 overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead className="bg-gray-50 border-b border-gray-100">
-              <tr>
-                <th className="table-header">Student</th>
-                <th className="table-header hidden sm:table-cell">Student ID</th>
-                <th className="table-header">Status</th>
-                <th className="table-header hidden md:table-cell">Remark</th>
-                <th className="table-header hidden md:table-cell">Marked By</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-50">
-              {loading ? [...Array(5)].map((_, i) => <tr key={i}><td colSpan={5}><div className="h-8 skeleton m-4" /></td></tr>)
-                : !filters.batchId
-                  ? <tr><td colSpan={5} className="text-center py-10 text-gray-400">Select a batch and date to view attendance</td></tr>
-                  : records.length === 0
-                    ? <tr><td colSpan={5} className="text-center py-10 text-gray-400">No attendance records for this date</td></tr>
-                    : records.map(r => (
-                      <tr key={r._id} className="hover:bg-gray-50/50">
-                        <td className="table-cell font-medium text-gray-900">{r.student?.name}</td>
-                        <td className="table-cell hidden sm:table-cell font-mono text-xs text-gray-500">{r.student?.studentId}</td>
-                        <td className="table-cell"><span className={`badge ${statusColor[r.status]}`}>{r.status}</span></td>
-                        <td className="table-cell hidden md:table-cell text-gray-500">{r.remark || '—'}</td>
-                        <td className="table-cell hidden md:table-cell text-gray-500">{r.markedBy?.name || '—'}</td>
-                      </tr>
-                    ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      {!filters.batchId ? (
+        <Card>
+          <EmptyState
+            icon={ClipboardList}
+            title="Select a batch to view attendance"
+            description="Choose any active batch and date above to inspect attendance status and remarks."
+          />
+        </Card>
+      ) : (
+        <DataTable
+          columns={columns}
+          data={records}
+          loading={loading}
+          error={error}
+          onRetry={() => {
+            setLoading(true)
+            fetchAttendance()
+          }}
+          emptyState={{
+            icon: ClipboardList,
+            title: 'No attendance marked for this date',
+            description: `No records were submitted on ${new Date(filters.date).toLocaleDateString('en-IN')} for this batch.`,
+          }}
+          mobileRender={(r) => (
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-semibold text-gray-900 text-sm truncate">{r.student?.name}</p>
+                <p className="text-xs font-mono text-gray-500">{r.student?.studentId}</p>
+                {r.remark && <p className="text-xs text-gray-500 mt-1">{r.remark}</p>}
+              </div>
+              <StatusBadge status={r.status} />
+            </div>
+          )}
+        />
+      )}
     </div>
   )
 }
-

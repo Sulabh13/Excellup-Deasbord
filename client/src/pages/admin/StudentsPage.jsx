@@ -1,60 +1,108 @@
 import { useState, useEffect, useCallback } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { studentService, courseService, batchService } from '../../services'
-import Modal from '../../components/ui/Modal'
-import ConfirmDialog from '../../components/ui/ConfirmDialog'
-import Pagination from '../../components/ui/Pagination'
-import SearchInput from '../../components/ui/SearchInput'
+import {
+  PageHeader, Card, DataTable, Drawer, Modal, ConfirmDialog,
+  SearchInput, StatusBadge, Button, Input, Select
+} from '../../components/ui'
 import { useForm } from 'react-hook-form'
-import { Plus, Eye, Pencil, Trash2, GraduationCap } from 'lucide-react'
+import { Plus, Eye, Pencil, Trash2, GraduationCap, RotateCcw, CreditCard } from 'lucide-react'
 import toast from 'react-hot-toast'
 
-const statusBadge = s => s === 'active'
-  ? <span className="badge badge-green">Active</span>
-  : <span className="badge badge-red">Inactive</span>
+const PAGE_LIMIT = 10
+
+const modeBadgeClass = (mode) => {
+  if (mode === 'online') return 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+  if (mode === 'hybrid') return 'bg-primary-50 text-primary-700 border border-primary-200'
+  return 'bg-slate-100 text-slate-700 border border-slate-200'
+}
 
 export default function StudentsPage() {
+  const navigate = useNavigate()
   const [students, setStudents] = useState([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
   const [search, setSearch] = useState('')
-  const [filters, setFilters] = useState({ batchId: '', courseId: '', status: '' })
+  const [filters, setFilters] = useState({ batchId: '', courseId: '', status: '', learningMode: '' })
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const [modal, setModal] = useState({ type: null, data: null }) // type: add|edit|view
+  const [attendanceSummary, setAttendanceSummary] = useState(null)
   const [confirmDelete, setConfirmDelete] = useState(null)
   const [courses, setCourses] = useState([])
   const [batches, setBatches] = useState([])
+
   const { register, handleSubmit, reset, setValue, formState: { errors } } = useForm()
 
   const fetchStudents = useCallback(async () => {
-    setLoading(true)
     try {
       const res = await studentService.getAll({
         page,
-        limit: 10,
+        limit: PAGE_LIMIT,
         search,
         ...filters,
         course: filters.courseId,
         batch: filters.batchId,
       })
       const payload = res.data?.data
-      const list = Array.isArray(payload) ? payload : (payload?.students || [])
+      const list = Array.isArray(payload) ? payload : payload?.students || []
       const totalCount = res.data?.total || payload?.pagination?.total || list.length
       setStudents(list)
       setTotal(totalCount)
-    } catch { toast.error('Failed to load students') }
-    finally { setLoading(false) }
+      setError('')
+    } catch {
+      setError('Failed to load students. Please try again.')
+    } finally {
+      setLoading(false)
+    }
   }, [page, search, filters])
 
-  useEffect(() => { fetchStudents() }, [fetchStudents])
   useEffect(() => {
-    courseService.getAll().then(r => setCourses(r.data.data || []))
-    batchService.getAll().then(r => setBatches(r.data.data || []))
+    let active = true
+    Promise.resolve().then(() => {
+      if (active) fetchStudents()
+    })
+    return () => { active = false }
+  }, [fetchStudents])
+
+  useEffect(() => {
+    courseService.getAll().then((r) => setCourses(r.data.data || [])).catch(() => {})
+    batchService.getAll().then((r) => setBatches(r.data.data || [])).catch(() => {})
   }, [])
 
-  const openAdd = () => { reset(); setModal({ type: 'add', data: null }) }
+  const handleSearchChange = (val) => {
+    setPage(1)
+    setLoading(true)
+    setSearch(val)
+  }
+
+  const updateFilter = (key, val) => {
+    setPage(1)
+    setLoading(true)
+    setFilters((f) => ({ ...f, [key]: val }))
+  }
+
+  const clearFilters = () => {
+    setPage(1)
+    setLoading(true)
+    setSearch('')
+    setFilters({ batchId: '', courseId: '', status: '', learningMode: '' })
+  }
+
+  const hasActiveFilters = Boolean(
+    search || filters.batchId || filters.courseId || filters.status || filters.learningMode
+  )
+
+  const openAdd = () => {
+    reset({ learningMode: 'offline' })
+    setModal({ type: 'add', data: null })
+  }
+
   const openEdit = (item) => {
     const s = item.user || item
-    const profile = item.user ? item : (item.profile || {})
+    const profile = item.user ? item : item.profile || {}
     setModal({ type: 'edit', data: item })
     setValue('name', s.name || '')
     setValue('email', s.email || '')
@@ -63,11 +111,27 @@ export default function StudentsPage() {
     setValue('batchId', profile.batch?._id || profile.batch || '')
     setValue('guardianName', profile.guardianName || '')
     setValue('address', profile.address || '')
+    setValue('learningMode', profile.learningMode || 'offline')
   }
-  const openView = (s) => setModal({ type: 'view', data: s })
+
+  const openView = async (item) => {
+    setModal({ type: 'view', data: item })
+    setAttendanceSummary(null)
+    const sId = (item.user || item)?._id
+    if (sId) {
+      try {
+        const res = await studentService.getAttendanceSummary(sId)
+        setAttendanceSummary(res.data?.data || null)
+      } catch {
+        // Non-blocking enrichment
+      }
+    }
+  }
+
   const closeModal = () => setModal({ type: null, data: null })
 
   const onSubmit = async (data) => {
+    setSubmitting(true)
     try {
       const payload = {
         ...data,
@@ -82,235 +146,477 @@ export default function StudentsPage() {
         await studentService.update(targetId, payload)
         toast.success('Student updated!')
       }
-      closeModal(); fetchStudents()
-    } catch (err) { toast.error(err.response?.data?.message || 'Error saving student') }
+      closeModal()
+      setLoading(true)
+      fetchStudents()
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Error saving student')
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   const handleDelete = async () => {
+    setDeleting(true)
     try {
       await studentService.delete(confirmDelete)
       toast.success('Student deleted')
-      setConfirmDelete(null); fetchStudents()
-    } catch (err) { toast.error(err.response?.data?.message || 'Failed to delete') }
+      setConfirmDelete(null)
+      setLoading(true)
+      fetchStudents()
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to delete')
+    } finally {
+      setDeleting(false)
+    }
   }
+
+  const extractStudent = (item) => {
+    const s = item.user || item
+    const profile = item.user ? item : item.profile || {}
+    return {
+      sId: s._id || item._id,
+      name: s.name || 'Student',
+      email: s.email || '—',
+      studentId: s.studentId || profile.studentId || '—',
+      batchName: profile.batch?.name || '—',
+      courseName: profile.course?.name || '—',
+      mode: profile.learningMode || 'offline',
+      isActive: s.isActive !== undefined ? s.isActive : profile.status === 'active',
+      phone: profile.phone || '—',
+      guardian: profile.guardianName || '—',
+      address: profile.address || '—',
+      enrolledDate: profile.enrollmentDate
+        ? new Date(profile.enrollmentDate).toLocaleDateString('en-IN')
+        : '—',
+    }
+  }
+
+  const columns = [
+    {
+      key: 'student',
+      label: 'Student',
+      render: (item) => {
+        const info = extractStudent(item)
+        return (
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-full bg-primary-50 text-primary-700 flex items-center justify-center font-semibold text-sm flex-shrink-0">
+              {info.name[0]?.toUpperCase() || 'S'}
+            </div>
+            <div className="min-w-0">
+              <p className="font-medium text-gray-900 truncate">{info.name}</p>
+              <p className="text-xs text-gray-500 truncate">{info.email}</p>
+            </div>
+          </div>
+        )
+      },
+    },
+    {
+      key: 'studentId',
+      label: 'Student ID',
+      headerClassName: 'hidden sm:table-cell',
+      className: 'hidden sm:table-cell font-mono text-xs text-gray-600',
+      render: (item) => extractStudent(item).studentId,
+    },
+    {
+      key: 'batch',
+      label: 'Batch',
+      headerClassName: 'hidden md:table-cell',
+      className: 'hidden md:table-cell text-gray-600',
+      render: (item) => extractStudent(item).batchName,
+    },
+    {
+      key: 'course',
+      label: 'Course',
+      headerClassName: 'hidden lg:table-cell',
+      className: 'hidden lg:table-cell text-gray-600',
+      render: (item) => extractStudent(item).courseName,
+    },
+    {
+      key: 'mode',
+      label: 'Mode',
+      headerClassName: 'hidden sm:table-cell',
+      className: 'hidden sm:table-cell',
+      render: (item) => {
+        const { mode } = extractStudent(item)
+        return (
+          <span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold capitalize ${modeBadgeClass(mode)}`}>
+            {mode}
+          </span>
+        )
+      },
+    },
+    {
+      key: 'status',
+      label: 'Status',
+      render: (item) => <StatusBadge status={extractStudent(item).isActive ? 'active' : 'inactive'} />,
+    },
+    {
+      key: 'actions',
+      label: 'Actions',
+      align: 'right',
+      render: (item) => {
+        const info = extractStudent(item)
+        return (
+          <div className="inline-flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => openView(item)}
+              aria-label={`View ${info.name}`}
+              title="View Profile"
+              className="p-2 text-gray-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
+            >
+              <Eye className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => openEdit(item)}
+              aria-label={`Edit ${info.name}`}
+              title="Edit Student"
+              className="p-2 text-gray-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
+            >
+              <Pencil className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(info.sId)}
+              aria-label={`Delete ${info.name}`}
+              title="Delete Student"
+              className="p-2 text-gray-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          </div>
+        )
+      },
+    },
+  ]
+
+  const viewInfo = modal.type === 'view' && modal.data ? extractStudent(modal.data) : null
 
   return (
     <div className="space-y-6 animate-fade-in">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900">Students</h1>
-          <p className="text-gray-500 text-sm">{total} total students</p>
-        </div>
-        <button onClick={openAdd} className="btn-primary flex items-center gap-2 self-start">
-          <Plus className="w-4 h-4" /> Add Student
-        </button>
-      </div>
+      <PageHeader
+        title="Students"
+        description={`${total} registered student${total === 1 ? '' : 's'} across offline, online, and hybrid tracks`}
+        breadcrumbs={[{ label: 'Admin', to: '/admin' }, { label: 'Students' }]}
+        actions={
+          <Button variant="primary" size="md" leftIcon={Plus} onClick={openAdd}>
+            Add Student
+          </Button>
+        }
+      />
 
-      {/* Filters */}
-      <div className="card p-4">
-        <div className="flex flex-col sm:flex-row gap-3">
-          <div className="flex-1"><SearchInput value={search} onChange={setSearch} placeholder="Search by name, email, ID..." /></div>
-          <select className="input-field w-auto" value={filters.courseId} onChange={e => setFilters(f => ({ ...f, courseId: e.target.value }))}>
+      {/* Filter Toolbar */}
+      <Card className="p-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+          <div className="sm:col-span-2">
+            <SearchInput
+              value={search}
+              onChange={handleSearchChange}
+              placeholder="Search by name, email, or Student ID..."
+              ariaLabel="Search students"
+            />
+          </div>
+          <select
+            aria-label="Filter by course"
+            className="input-field"
+            value={filters.courseId}
+            onChange={(e) => updateFilter('courseId', e.target.value)}
+          >
             <option value="">All Courses</option>
-            {courses.map(c => <option key={c._id} value={c._id}>{c.name}</option>)}
+            {courses.map((c) => (
+              <option key={c._id} value={c._id}>{c.name}</option>
+            ))}
           </select>
-          <select className="input-field w-auto" value={filters.batchId} onChange={e => setFilters(f => ({ ...f, batchId: e.target.value }))}>
+          <select
+            aria-label="Filter by batch"
+            className="input-field"
+            value={filters.batchId}
+            onChange={(e) => updateFilter('batchId', e.target.value)}
+          >
             <option value="">All Batches</option>
-            {batches.map(b => <option key={b._id} value={b._id}>{b.name}</option>)}
+            {batches.map((b) => (
+              <option key={b._id} value={b._id}>{b.name}</option>
+            ))}
           </select>
-          <select className="input-field w-auto" value={filters.status} onChange={e => setFilters(f => ({ ...f, status: e.target.value }))}>
+          <select
+            aria-label="Filter by status"
+            className="input-field"
+            value={filters.status}
+            onChange={(e) => updateFilter('status', e.target.value)}
+          >
             <option value="">All Status</option>
             <option value="active">Active</option>
             <option value="inactive">Inactive</option>
           </select>
+          <select
+            aria-label="Filter by learning mode"
+            className="input-field"
+            value={filters.learningMode}
+            onChange={(e) => updateFilter('learningMode', e.target.value)}
+          >
+            <option value="">All Modes</option>
+            <option value="offline">Offline</option>
+            <option value="online">Online</option>
+            <option value="hybrid">Hybrid</option>
+          </select>
         </div>
-      </div>
 
-      {/* Table */}
-      <div className="card p-0 overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead className="bg-gray-50 border-b border-gray-100">
-              <tr>
-                <th className="table-header">Student</th>
-                <th className="table-header hidden sm:table-cell">Student ID</th>
-                <th className="table-header hidden md:table-cell">Batch</th>
-                <th className="table-header hidden lg:table-cell">Course</th>
-                <th className="table-header">Status</th>
-                <th className="table-header">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-50">
-              {loading ? (
-                [...Array(5)].map((_, i) => (
-                  <tr key={i}><td colSpan={6} className="px-4 py-3"><div className="h-8 skeleton w-full" /></td></tr>
-                ))
-              ) : students.length === 0 ? (
-                <tr><td colSpan={6} className="px-4 py-10 text-center text-gray-400">
-                  <GraduationCap className="w-10 h-10 mx-auto mb-2 opacity-30" />
-                  No students found
-                </td></tr>
-              ) : students.map(item => {
-                const s = item.user || item
-                const profile = item.user ? item : (item.profile || {})
-                const sId = s._id || item._id
-                const name = s.name || 'Student'
-                const email = s.email || '—'
-                const studentId = s.studentId || profile.studentId || '—'
-                const batchName = profile.batch?.name || '—'
-                const courseName = profile.course?.name || '—'
-                const isActive = s.isActive !== undefined ? s.isActive : (profile.status === 'active')
-
-                return (
-                  <tr key={item._id} className="hover:bg-gray-50/50 transition-colors">
-                    <td className="table-cell">
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-full bg-primary-100 flex items-center justify-center text-primary-700 font-semibold text-sm flex-shrink-0">
-                          {name[0]?.toUpperCase() || 'S'}
-                        </div>
-                        <div>
-                          <p className="font-medium text-gray-900">{name}</p>
-                          <p className="text-xs text-gray-400">{email}</p>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="table-cell hidden sm:table-cell font-mono text-xs text-gray-500">{studentId}</td>
-                    <td className="table-cell hidden md:table-cell text-gray-500">{batchName}</td>
-                    <td className="table-cell hidden lg:table-cell text-gray-500">{courseName}</td>
-                    <td className="table-cell">{statusBadge(isActive ? 'active' : 'inactive')}</td>
-                    <td className="table-cell">
-                      <div className="flex items-center gap-1">
-                        <button onClick={() => openView(item)} className="p-1.5 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors" title="View"><Eye className="w-4 h-4" /></button>
-                        <button onClick={() => openEdit(item)} className="p-1.5 text-gray-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors" title="Edit"><Pencil className="w-4 h-4" /></button>
-                        <button onClick={() => setConfirmDelete(sId)} className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors" title="Delete"><Trash2 className="w-4 h-4" /></button>
-                      </div>
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
-        {total > 10 && (
-          <div className="p-4 border-t border-gray-100">
-            <Pagination currentPage={page} totalPages={Math.ceil(total / 10)} onPageChange={setPage} />
+        {hasActiveFilters && (
+          <div className="mt-3 pt-3 border-t border-gray-100 flex items-center justify-between text-xs">
+            <span className="text-gray-500">Showing filtered results ({total})</span>
+            <Button variant="ghost" size="xs" leftIcon={RotateCcw} onClick={clearFilters}>
+              Clear filters
+            </Button>
           </div>
         )}
-      </div>
+      </Card>
+
+      {/* Responsive Table + Mobile Cards */}
+      <DataTable
+        columns={columns}
+        data={students}
+        loading={loading}
+        error={error}
+        onRetry={() => {
+          setLoading(true)
+          fetchStudents()
+        }}
+        onRowClick={openView}
+        emptyState={{
+          icon: GraduationCap,
+          title: hasActiveFilters ? 'No matching students' : 'No students registered yet',
+          description: hasActiveFilters
+            ? 'Adjust your search or filters to find students.'
+            : 'Add your first student to enroll them into a course and batch.',
+          action: hasActiveFilters ? 'Reset Filters' : 'Add Student',
+          onAction: hasActiveFilters ? clearFilters : openAdd,
+        }}
+        pagination={{
+          currentPage: page,
+          totalPages: Math.ceil(total / PAGE_LIMIT),
+          onPageChange: (nextPage) => {
+            setLoading(true)
+            setPage(nextPage)
+          },
+        }}
+        mobileRender={(item) => {
+          const info = extractStudent(item)
+          return (
+            <div className="space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-full bg-primary-50 text-primary-700 flex items-center justify-center font-bold text-sm flex-shrink-0">
+                    {info.name[0]?.toUpperCase() || 'S'}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-semibold text-gray-900 text-sm truncate">{info.name}</p>
+                    <p className="text-xs text-gray-500 font-mono">{info.studentId}</p>
+                  </div>
+                </div>
+                <StatusBadge status={info.isActive ? 'active' : 'inactive'} />
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs text-gray-600 bg-gray-50 rounded-lg p-2.5">
+                <div><span className="text-gray-400">Course:</span> {info.courseName}</div>
+                <div><span className="text-gray-400">Batch:</span> {info.batchName}</div>
+              </div>
+              <div className="flex items-center justify-between pt-1" onClick={(e) => e.stopPropagation()}>
+                <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold capitalize ${modeBadgeClass(info.mode)}`}>
+                  {info.mode}
+                </span>
+                <div className="flex items-center gap-1">
+                  <Button variant="ghost" size="xs" onClick={() => openEdit(item)}>Edit</Button>
+                  <Button variant="ghost" size="xs" className="text-rose-600" onClick={() => setConfirmDelete(info.sId)}>Delete</Button>
+                </div>
+              </div>
+            </div>
+          )
+        }}
+      />
 
       {/* Add/Edit Modal */}
-      <Modal isOpen={modal.type === 'add' || modal.type === 'edit'} onClose={closeModal}
-        title={modal.type === 'add' ? 'Add New Student' : 'Edit Student'} size="md">
+      <Modal
+        isOpen={modal.type === 'add' || modal.type === 'edit'}
+        onClose={closeModal}
+        title={modal.type === 'add' ? 'Add New Student' : 'Edit Student'}
+        subtitle="Account credentials, academic track, and batch enrollment"
+        size="md"
+      >
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
           <div className="grid sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Full Name *</label>
-              <input {...register('name', { required: 'Name required' })} className="input-field" placeholder="Student name" />
-              {errors.name && <p className="text-red-500 text-xs mt-1">{errors.name.message}</p>}
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Email *</label>
-              <input type="email" {...register('email', { required: 'Email required' })} className="input-field" placeholder="email@example.com" />
-              {errors.email && <p className="text-red-500 text-xs mt-1">{errors.email.message}</p>}
-            </div>
+            <Input
+              label="Full Name"
+              required
+              placeholder="Student name"
+              error={errors.name?.message}
+              {...register('name', { required: 'Name is required' })}
+            />
+            <Input
+              label="Email"
+              type="email"
+              required
+              placeholder="email@example.com"
+              error={errors.email?.message}
+              {...register('email', { required: 'Email is required' })}
+            />
             {modal.type === 'add' && (
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Password *</label>
-                <input type="password" {...register('password', { required: 'Password required', minLength: { value: 6, message: 'Min 6 chars' } })} className="input-field" placeholder="Password" />
-                {errors.password && <p className="text-red-500 text-xs mt-1">{errors.password.message}</p>}
-              </div>
+              <Input
+                label="Password"
+                type="password"
+                required
+                placeholder="Minimum 6 characters"
+                error={errors.password?.message}
+                {...register('password', {
+                  required: 'Password is required',
+                  minLength: { value: 6, message: 'Min 6 characters' },
+                })}
+              />
             )}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Phone</label>
-              <input {...register('phone')} className="input-field" placeholder="Phone number" />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Course *</label>
-              <select {...register('courseId', { required: 'Course required' })} className="input-field">
-                <option value="">Select course</option>
-                {courses.map(c => <option key={c._id} value={c._id}>{c.name}</option>)}
-              </select>
-              {errors.courseId && <p className="text-red-500 text-xs mt-1">{errors.courseId.message}</p>}
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Batch *</label>
-              <select {...register('batchId', { required: 'Batch required' })} className="input-field">
-                <option value="">Select batch</option>
-                {batches.map(b => <option key={b._id} value={b._id}>{b.name}</option>)}
-              </select>
-              {errors.batchId && <p className="text-red-500 text-xs mt-1">{errors.batchId.message}</p>}
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Guardian Name</label>
-              <input {...register('guardianName')} className="input-field" placeholder="Guardian name" />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Address</label>
-              <input {...register('address')} className="input-field" placeholder="Address" />
+            <Input label="Phone" placeholder="Phone number" {...register('phone')} />
+            <Select
+              label="Course"
+              required
+              error={errors.courseId?.message}
+              {...register('courseId', { required: 'Course is required' })}
+            >
+              <option value="">Select course</option>
+              {courses.map((c) => (
+                <option key={c._id} value={c._id}>{c.name}</option>
+              ))}
+            </Select>
+            <Select
+              label="Batch"
+              required
+              error={errors.batchId?.message}
+              {...register('batchId', { required: 'Batch is required' })}
+            >
+              <option value="">Select batch</option>
+              {batches.map((b) => (
+                <option key={b._id} value={b._id}>{b.name}</option>
+              ))}
+            </Select>
+            <Input label="Guardian Name" placeholder="Parent / Guardian name" {...register('guardianName')} />
+            <Select label="Learning Mode" required {...register('learningMode')}>
+              <option value="offline">Offline Student</option>
+              <option value="online">Online Student</option>
+              <option value="hybrid">Hybrid (Offline + Online)</option>
+            </Select>
+            <div className="sm:col-span-2">
+              <Input label="Address" placeholder="Residential address" {...register('address')} />
             </div>
           </div>
+
           <div className="flex gap-3 pt-2">
-            <button type="button" onClick={closeModal} className="btn-secondary flex-1">Cancel</button>
-            <button type="submit" className="btn-primary flex-1">
-              {modal.type === 'add' ? 'Create Student' : 'Update Student'}
-            </button>
+            <Button variant="secondary" onClick={closeModal} className="flex-1">
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" loading={submitting} className="flex-1">
+              {modal.type === 'add' ? 'Create Student' : 'Save Changes'}
+            </Button>
           </div>
         </form>
       </Modal>
 
-      {/* View Modal */}
-      <Modal isOpen={modal.type === 'view'} onClose={closeModal} title="Student Profile">
-        {modal.data && (() => {
-          const item = modal.data
-          const s = item.user || item
-          const profile = item.user ? item : (item.profile || {})
-          const name = s.name || 'Student'
-          const studentId = s.studentId || profile.studentId || '—'
-          const email = s.email || '—'
-          const phone = profile.phone || '—'
-          const course = profile.course?.name || '—'
-          const batch = profile.batch?.name || '—'
-          const guardian = profile.guardianName || '—'
-          const isActive = s.isActive !== undefined ? s.isActive : (profile.status === 'active')
-          const enrolledDate = profile.enrollmentDate ? new Date(profile.enrollmentDate).toLocaleDateString('en-IN') : '—'
-          const address = profile.address || '—'
-
-          return (
-            <div className="space-y-4">
-              <div className="flex items-center gap-4">
-                <div className="w-16 h-16 rounded-full bg-primary-100 flex items-center justify-center text-primary-700 text-2xl font-bold">
-                  {name[0]?.toUpperCase() || 'S'}
-                </div>
-                <div>
-                  <h3 className="font-bold text-gray-900 text-lg">{name}</h3>
-                  <p className="text-gray-500 font-mono text-sm">{studentId}</p>
-                </div>
+      {/* Slide-over Student Profile Drawer */}
+      <Drawer
+        isOpen={modal.type === 'view'}
+        onClose={closeModal}
+        title={viewInfo?.name || 'Student Profile'}
+        subtitle={viewInfo ? `Student ID: ${viewInfo.studentId}` : ''}
+        footer={
+          viewInfo && (
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                leftIcon={CreditCard}
+                onClick={() => {
+                  closeModal()
+                  navigate('/admin/finance/students')
+                }}
+              >
+                Student Fees
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                leftIcon={Pencil}
+                onClick={() => openEdit(modal.data)}
+              >
+                Edit Profile
+              </Button>
+            </>
+          )
+        }
+      >
+        {viewInfo && (
+          <div className="space-y-6">
+            <div className="flex items-center gap-4 p-4 rounded-xl bg-gray-50 border border-gray-100">
+              <div className="w-14 h-14 rounded-full bg-primary-100 text-primary-700 flex items-center justify-center text-xl font-bold flex-shrink-0">
+                {viewInfo.name[0]?.toUpperCase() || 'S'}
               </div>
-              <div className="grid grid-cols-2 gap-3 text-sm">
-                {[
-                  ['Email', email],
-                  ['Phone', phone],
-                  ['Course', course],
-                  ['Batch', batch],
-                  ['Guardian', guardian],
-                  ['Status', isActive ? 'Active' : 'Inactive'],
-                  ['Enrolled', enrolledDate],
-                  ['Address', address],
-                ].map(([label, value]) => (
-                  <div key={label} className="bg-gray-50 rounded-lg p-3">
-                    <p className="text-xs text-gray-400 font-medium">{label}</p>
-                    <p className="text-gray-900 mt-0.5">{value}</p>
-                  </div>
-                ))}
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-bold text-gray-900 text-base truncate">{viewInfo.name}</h3>
+                  <StatusBadge status={viewInfo.isActive ? 'active' : 'inactive'} />
+                </div>
+                <p className="text-xs text-gray-500 mt-0.5 truncate">{viewInfo.email}</p>
+                <p className="text-xs font-mono text-primary-700 font-semibold mt-0.5">{viewInfo.studentId}</p>
               </div>
             </div>
-          )
-        })()}
-      </Modal>
 
-      <ConfirmDialog isOpen={!!confirmDelete} onClose={() => setConfirmDelete(null)} onConfirm={handleDelete}
-        title="Delete Student" message="Are you sure you want to delete this student? This action cannot be undone." />
+            {attendanceSummary && (
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-xl border border-gray-200 p-3">
+                  <p className="text-[11px] text-gray-500">Attendance</p>
+                  <p className="text-lg font-bold text-emerald-700 tabular-nums">
+                    {attendanceSummary.percentage ?? 0}%
+                  </p>
+                </div>
+                <div className="rounded-xl border border-gray-200 p-3">
+                  <p className="text-[11px] text-gray-500">Present</p>
+                  <p className="text-lg font-bold text-gray-900 tabular-nums">{attendanceSummary.present ?? 0}</p>
+                </div>
+                <div className="rounded-xl border border-gray-200 p-3">
+                  <p className="text-[11px] text-gray-500">Total Days</p>
+                  <p className="text-lg font-bold text-gray-900 tabular-nums">{attendanceSummary.total ?? 0}</p>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+              {[
+                ['Phone', viewInfo.phone],
+                ['Course', viewInfo.courseName],
+                ['Batch', viewInfo.batchName],
+                ['Learning Mode', viewInfo.mode.toUpperCase()],
+                ['Guardian', viewInfo.guardian],
+                ['Enrolled On', viewInfo.enrolledDate],
+              ].map(([label, value]) => (
+                <div key={label} className="bg-gray-50 rounded-xl p-3 border border-gray-100">
+                  <p className="text-[11px] text-gray-500 font-medium uppercase tracking-wider">{label}</p>
+                  <p className="text-gray-900 font-medium mt-0.5 break-words">{value}</p>
+                </div>
+              ))}
+              <div className="sm:col-span-2 bg-gray-50 rounded-xl p-3 border border-gray-100">
+                <p className="text-[11px] text-gray-500 font-medium uppercase tracking-wider">Address</p>
+                <p className="text-gray-900 font-medium mt-0.5">{viewInfo.address}</p>
+              </div>
+            </div>
+          </div>
+        )}
+      </Drawer>
+
+      <ConfirmDialog
+        isOpen={!!confirmDelete}
+        onClose={() => setConfirmDelete(null)}
+        onConfirm={handleDelete}
+        isLoading={deleting}
+        title="Delete Student"
+        message="Are you sure you want to delete this student? This action cannot be undone."
+        confirmLabel="Delete Student"
+      />
     </div>
   )
 }
-

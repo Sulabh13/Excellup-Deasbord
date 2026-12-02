@@ -11,6 +11,7 @@ import toast from 'react-hot-toast'
 export default function AssignmentsPage() {
   const [assignments, setAssignments] = useState([])
   const [courses, setCourses] = useState([])
+  const [courseModules, setCourseModules] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -22,8 +23,20 @@ export default function AssignmentsPage() {
   const [evaluateModal, setEvaluateModal] = useState({ open: false, submission: null })
   const [confirmDelete, setConfirmDelete] = useState(null)
 
-  const createForm = useForm({ defaultValues: { maxMarks: 50 } })
+  const createForm = useForm({ defaultValues: { maxMarks: 50, module: '' } })
   const evaluateForm = useForm()
+  const selectedCourseId = createForm.watch('course')
+
+  useEffect(() => {
+    if (!selectedCourseId) {
+      setCourseModules([])
+      return
+    }
+    lmsService
+      .getCourseById(selectedCourseId)
+      .then((res) => setCourseModules(res.data?.data?.modules || []))
+      .catch(() => setCourseModules([]))
+  }, [selectedCourseId])
 
   const loadData = useCallback(async () => {
     try {
@@ -168,6 +181,11 @@ export default function AssignmentsPage() {
                   </button>
                 </div>
                 <h3 className="font-bold text-gray-900 text-base">{asg.title}</h3>
+                {asg.module?.title && (
+                  <p className="text-[11px] font-medium text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded inline-block">
+                    Module: {asg.module.title}
+                  </p>
+                )}
                 <p className="text-xs text-gray-500 line-clamp-2">
                   {asg.instructions || 'No detailed instructions provided.'}
                 </p>
@@ -203,6 +221,14 @@ export default function AssignmentsPage() {
               <option key={c._id} value={c._id}>{c.title}</option>
             ))}
           </Select>
+          {courseModules.length > 0 && (
+            <Select label="Module / Topic (Optional)" {...createForm.register('module')}>
+              <option value="">General Course Assignment</option>
+              {courseModules.map((m) => (
+                <option key={m._id} value={m._id}>{m.title}</option>
+              ))}
+            </Select>
+          )}
           <Input
             label="Assignment Title"
             required

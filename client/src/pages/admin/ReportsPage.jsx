@@ -1,11 +1,20 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
+import { useLocation } from 'react-router-dom'
 import { reportService } from '../../services'
 import { PageHeader, Card, Tabs, Button, Input, Select } from '../../components/ui'
+import TestResultsAnalyticsView from '../../components/tests/TestResultsAnalyticsView'
 import { Download, ClipboardList, TestTube2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 
-export default function ReportsPage() {
-  const [activeTab, setActiveTab] = useState('attendance')
+export default function ReportsPage({ defaultTab = null }) {
+  const location = useLocation()
+  const query = new URLSearchParams(location.search)
+  const queryTab = query.get('tab')
+  const queryTestId = query.get('testId') || ''
+
+  const [activeTab, setActiveTab] = useState(
+    defaultTab || (queryTab === 'results' ? 'results' : 'attendance')
+  )
   const [attFilters, setAttFilters] = useState(() => {
     const now = new Date()
     return {
@@ -16,6 +25,11 @@ export default function ReportsPage() {
     }
   })
   const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    if (defaultTab) setActiveTab(defaultTab)
+    else if (queryTab === 'results' || queryTab === 'attendance') setActiveTab(queryTab)
+  }, [defaultTab, queryTab])
 
   const handleExportExcel = async () => {
     setLoading(true)
@@ -37,10 +51,10 @@ export default function ReportsPage() {
     }
   }
 
-  const handleExportResultsCSV = async () => {
+  const handleExportResultsCSV = async (selectedTestId = '') => {
     setLoading(true)
     try {
-      const r = await reportService.exportResultsCSV({})
+      const r = await reportService.exportResultsCSV(selectedTestId ? { testId: selectedTestId } : {})
       const url = URL.createObjectURL(new Blob([r.data], { type: 'text/csv' }))
       const a = document.createElement('a')
       a.href = url
@@ -58,9 +72,12 @@ export default function ReportsPage() {
   return (
     <div className="space-y-6 animate-fade-in">
       <PageHeader
-        title="Academic Reports & Exports"
-        description="Download formatted attendance workbooks and MCQ assessment result CSVs."
-        breadcrumbs={[{ label: 'Admin', to: '/admin' }, { label: 'Academic Reports' }]}
+        title={activeTab === 'results' ? 'Test Results & Academic Reports' : 'Academic Reports & Exports'}
+        description="Analyze MCQ test performance, inspect student answer sheets, and export formatted academic reports."
+        breadcrumbs={[
+          { label: 'Admin', to: '/admin' },
+          { label: activeTab === 'results' ? 'Test Results' : 'Academic Reports' },
+        ]}
       />
 
       <Tabs
@@ -127,15 +144,12 @@ export default function ReportsPage() {
           </Button>
         </Card>
       ) : (
-        <Card
-          title="Test Result Export"
-          subtitle="Export all student MCQ test attempts, scores, percentages, and submission status as CSV."
-          className="max-w-2xl"
-        >
-          <Button variant="primary" leftIcon={Download} loading={loading} onClick={handleExportResultsCSV}>
-            Export Results CSV
-          </Button>
-        </Card>
+        <TestResultsAnalyticsView
+          initialTestId={queryTestId}
+          showCsvExport
+          onExportCsv={handleExportResultsCSV}
+          exporting={loading}
+        />
       )}
     </div>
   )

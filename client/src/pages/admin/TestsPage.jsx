@@ -5,7 +5,7 @@ import {
   PageHeader, Card, DataTable, ConfirmDialog,
   StatusBadge, Button, SearchInput
 } from '../../components/ui'
-import { Plus, Trash2, Eye, ToggleLeft, ToggleRight, TestTube2 } from 'lucide-react'
+import { Plus, Trash2, Eye, ToggleLeft, ToggleRight, TestTube2, BarChart2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 export default function TestsPage() {
@@ -129,6 +129,15 @@ export default function TestsPage() {
       align: 'right',
       render: (t) => (
         <div className="inline-flex items-center justify-end gap-1">
+          <button
+            type="button"
+            onClick={() => navigate(`/admin/results?testId=${t._id}`)}
+            aria-label={`View results for ${t.title}`}
+            title="View Student Results"
+            className="p-2 text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+          >
+            <BarChart2 className="w-4 h-4" />
+          </button>
           <button
             type="button"
             onClick={() => navigate(`/admin/tests/${t._id}/questions`)}

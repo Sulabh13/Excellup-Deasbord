@@ -34,7 +34,13 @@ export default function StudentsPage() {
   const [courses, setCourses] = useState([])
   const [batches, setBatches] = useState([])
 
-  const { register, handleSubmit, reset, setValue, formState: { errors } } = useForm()
+  const { register, handleSubmit, reset, setValue, watch, formState: { errors } } = useForm()
+  const selectedModalCourseId = watch('courseId')
+  const selectedCourseObj = courses.find((c) => c._id === selectedModalCourseId)
+  const previewTag = selectedCourseObj?.code
+    ? String(selectedCourseObj.code).split('-')[0].replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 6)
+    : 'COURSE'
+  const idPreviewPrefix = `EX${String(new Date().getFullYear()).slice(-2)}${previewTag}0001+`
 
   const fetchStudents = useCallback(async () => {
     try {
@@ -505,6 +511,12 @@ export default function StudentsPage() {
             <div className="sm:col-span-2">
               <Input label="Address" placeholder="Residential address" {...register('address')} />
             </div>
+            {modal.type === 'add' && (
+              <div className="sm:col-span-2 rounded-xl bg-primary-50/70 border border-primary-100 px-3.5 py-2.5 text-xs text-primary-800 flex items-center justify-between gap-2">
+                <span>Enrollment / Student ID Format (per course across all batches):</span>
+                <span className="font-mono font-bold text-primary-900">{idPreviewPrefix}</span>
+              </div>
+            )}
           </div>
 
           <div className="flex gap-3 pt-2">

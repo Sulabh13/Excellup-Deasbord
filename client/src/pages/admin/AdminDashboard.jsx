@@ -94,6 +94,9 @@ export default function AdminDashboard() {
         description="Real-time snapshot across academics, attendance, online learning, and finance."
         actions={
           <>
+            <Button variant="secondary" size="sm" leftIcon={TestTube2} onClick={() => navigate('/admin/results')}>
+              Test Results
+            </Button>
             <Button variant="secondary" size="sm" leftIcon={Megaphone} onClick={() => navigate('/admin/announcements')}>
               Post Notice
             </Button>

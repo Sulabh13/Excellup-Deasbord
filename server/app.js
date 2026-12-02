@@ -3,6 +3,7 @@ const helmet = require("helmet");
 const cors = require("cors");
 const morgan = require("morgan");
 const rateLimit = require("express-rate-limit");
+const sanitizeInput = require("./middleware/sanitize");
 const errorHandler = require("./middleware/errorHandler");
 const connectDB = require("./config/db");
 
@@ -67,6 +68,7 @@ app.use(
 // Body parser
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
+app.use(sanitizeInput);
 
 // Serve uploaded files statically
 const path = require("path");
@@ -117,8 +119,22 @@ const authLimiter = rateLimit({
   },
 });
 
+// General API rate limiter
+const apiLimiter = rateLimit({
+  windowMs: 1 * 60 * 1000,
+  max: process.env.NODE_ENV === "production" ? 300 : 2000,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many API requests, please slow down.",
+  },
+});
+
 // Routes
+app.use("/api", apiLimiter);
 app.use("/api/auth", authLimiter, require("./routes/authRoutes"));
+app.use("/api/users", require("./routes/userRoutes"));
 app.use("/api/students", require("./routes/studentRoutes"));
 app.use("/api/teachers", require("./routes/teacherRoutes"));
 app.use("/api/courses", require("./routes/courseRoutes"));
@@ -130,6 +146,9 @@ app.use("/api/tests", require("./routes/testRoutes"));
 app.use("/api/questions", require("./routes/questionRoutes"));
 app.use("/api/test-attempts", require("./routes/testAttemptRoutes"));
 app.use("/api/announcements", require("./routes/announcementRoutes"));
+app.use("/api/doubts", require("./routes/doubtRoutes"));
+app.use("/api/notifications", require("./routes/notificationRoutes"));
+app.use("/api/audit-logs", require("./routes/auditLogRoutes"));
 app.use("/api/dashboard", require("./routes/dashboardRoutes"));
 app.use("/api/reports", require("./routes/reportRoutes"));
 app.use("/api/lms", require("./routes/lmsRoutes"));

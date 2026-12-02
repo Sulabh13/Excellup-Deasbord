@@ -1,127 +1,341 @@
 import { useState, useEffect, useCallback } from 'react'
 import { subjectService, courseService } from '../../services'
-import Modal from '../../components/ui/Modal'
-import ConfirmDialog from '../../components/ui/ConfirmDialog'
+import {
+  PageHeader, Card, DataTable, Modal, ConfirmDialog,
+  SearchInput, StatusBadge, Button, Input, Select, Textarea
+} from '../../components/ui'
 import { useForm } from 'react-hook-form'
-import { Plus, Pencil, Trash2 } from 'lucide-react'
+import { Plus, Pencil, Trash2, BookMarked, Info } from 'lucide-react'
 import toast from 'react-hot-toast'
+
+const buildSubjectCode = (name) => {
+  const clean = String(name || '').replace(/[^a-zA-Z0-9\s]/g, '').trim()
+  if (!clean) return ''
+  const prefix = clean.split(/\s+/)[0].slice(0, 5).toUpperCase()
+  return `${prefix}-101`
+}
 
 export default function SubjectsPage() {
   const [subjects, setSubjects] = useState([])
   const [courses, setCourses] = useState([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const [filterCourse, setFilterCourse] = useState('')
+  const [search, setSearch] = useState('')
   const [modal, setModal] = useState({ type: null, data: null })
   const [confirmDelete, setConfirmDelete] = useState(null)
-  const { register, handleSubmit, reset, setValue, formState: { errors } } = useForm()
+  const [submitting, setSubmitting] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [codeEdited, setCodeEdited] = useState(false)
+
+  const { register, handleSubmit, reset, setValue, watch, formState: { errors } } = useForm()
+  const watchedName = watch('name')
 
   const fetchSubjects = useCallback(async () => {
-    setLoading(true)
     try {
-      const r = await subjectService.getAll({ courseId: filterCourse })
+      const r = await subjectService.getAll(filterCourse ? { course: filterCourse } : {})
       setSubjects(r.data.data || [])
-    } catch { toast.error('Failed to load subjects') }
-    finally { setLoading(false) }
+      setError('')
+    } catch {
+      setError('Failed to load subjects. Please try again.')
+    } finally {
+      setLoading(false)
+    }
   }, [filterCourse])
 
-  useEffect(() => { fetchSubjects() }, [fetchSubjects])
-  useEffect(() => { courseService.getAll().then(r => setCourses(r.data.data || [])) }, [])
+  useEffect(() => {
+    let active = true
+    Promise.resolve().then(() => {
+      if (active) fetchSubjects()
+    })
+    return () => { active = false }
+  }, [fetchSubjects])
+
+  useEffect(() => {
+    courseService.getAll().then((r) => setCourses(r.data.data || [])).catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    if (modal.type === 'add' && !codeEdited && watchedName) {
+      setValue('code', buildSubjectCode(watchedName))
+    }
+  }, [watchedName, modal.type, codeEdited, setValue])
+
+  const openAdd = () => {
+    reset({ courseId: filterCourse || '' })
+    setCodeEdited(false)
+    setModal({ type: 'add', data: null })
+  }
 
   const openEdit = (s) => {
+    setCodeEdited(true)
     setModal({ type: 'edit', data: s })
-    setValue('name', s.name); setValue('code', s.code); setValue('description', s.description)
-    setValue('courseId', s.course?._id || ''); setValue('isActive', s.isActive)
+    reset({
+      name: s.name || '',
+      code: s.code || '',
+      description: s.description || '',
+      courseId: s.course?._id || '',
+      isActive: s.isActive !== false,
+    })
   }
-  const closeModal = () => { setModal({ type: null, data: null }); reset() }
+
+  const closeModal = () => {
+    setModal({ type: null, data: null })
+    reset()
+  }
 
   const onSubmit = async (data) => {
+    setSubmitting(true)
     try {
-      if (modal.type === 'add') { await subjectService.create(data); toast.success('Subject created!') }
-      else { await subjectService.update(modal.data._id, data); toast.success('Updated!') }
-      closeModal(); fetchSubjects()
-    } catch (err) { toast.error(err.response?.data?.message || 'Error') }
+      const payload = { ...data, course: data.courseId || data.course }
+      if (modal.type === 'add') {
+        await subjectService.create(payload)
+        toast.success('Subject created!')
+      } else {
+        await subjectService.update(modal.data._id, payload)
+        toast.success('Subject updated!')
+      }
+      closeModal()
+      setLoading(true)
+      fetchSubjects()
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Error saving subject')
+    } finally {
+      setSubmitting(false)
+    }
   }
+
   const handleDelete = async () => {
-    try { await subjectService.delete(confirmDelete); toast.success('Deleted'); setConfirmDelete(null); fetchSubjects() }
-    catch { toast.error('Failed') }
+    setDeleting(true)
+    try {
+      await subjectService.delete(confirmDelete)
+      toast.success('Subject deleted')
+      setConfirmDelete(null)
+      setLoading(true)
+      fetchSubjects()
+    } catch {
+      toast.error('Failed to delete subject')
+    } finally {
+      setDeleting(false)
+    }
   }
+
+  const filtered = subjects.filter(
+    (s) =>
+      !search ||
+      s.name?.toLowerCase().includes(search.toLowerCase()) ||
+      s.code?.toLowerCase().includes(search.toLowerCase())
+  )
+
+  const columns = [
+    {
+      key: 'name',
+      label: 'Subject',
+      render: (s) => (
+        <div>
+          <p className="font-medium text-gray-900">{s.name}</p>
+          {s.description && <p className="text-xs text-gray-500 line-clamp-1">{s.description}</p>}
+        </div>
+      ),
+    },
+    {
+      key: 'code',
+      label: 'Code',
+      className: 'font-mono text-xs text-gray-600',
+    },
+    {
+      key: 'course',
+      label: 'Parent Course',
+      headerClassName: 'hidden sm:table-cell',
+      className: 'hidden sm:table-cell text-gray-600 font-medium',
+      render: (s) => s.course?.name || '—',
+    },
+    {
+      key: 'status',
+      label: 'Status',
+      render: (s) => <StatusBadge status={s.isActive ? 'active' : 'inactive'} />,
+    },
+    {
+      key: 'actions',
+      label: 'Actions',
+      align: 'right',
+      render: (s) => (
+        <div className="inline-flex items-center justify-end gap-1">
+          <button
+            type="button"
+            onClick={() => openEdit(s)}
+            aria-label={`Edit ${s.name}`}
+            className="p-2 text-gray-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
+          >
+            <Pencil className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmDelete(s._id)}
+            aria-label={`Delete ${s.name}`}
+            className="p-2 text-gray-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
+      ),
+    },
+  ]
 
   return (
     <div className="space-y-6 animate-fade-in">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-gray-900">Subjects</h1>
-        <button onClick={() => { reset(); setModal({ type: 'add', data: null }) }} className="btn-primary flex items-center gap-2">
-          <Plus className="w-4 h-4" /> Add Subject
-        </button>
+      <PageHeader
+        title="Subjects & Curriculum Topics"
+        description="Organize individual subjects taught inside each course for notes, batches, and MCQ tests."
+        breadcrumbs={[{ label: 'Admin', to: '/admin' }, { label: 'Subjects' }]}
+        actions={
+          <Button variant="primary" size="md" leftIcon={Plus} onClick={openAdd}>
+            Add Subject
+          </Button>
+        }
+      />
+
+      <div className="bg-primary-50/70 border border-primary-100 rounded-xl p-4 flex items-start gap-3 text-xs text-primary-950">
+        <Info className="w-4 h-4 text-primary-600 flex-shrink-0 mt-0.5" aria-hidden="true" />
+        <p className="text-primary-900 leading-relaxed">
+          <strong>Structure:</strong> A <strong>Course</strong> is the main program (e.g., <em>Full Stack MERN</em>), while <strong>Subjects</strong> are the modules/topics inside it (e.g., <em>React.js</em>, <em>Node.js</em>).
+        </p>
       </div>
-      <div className="card p-4">
-        <select className="input-field w-auto" value={filterCourse} onChange={e => setFilterCourse(e.target.value)}>
-          <option value="">All Courses</option>
-          {courses.map(c => <option key={c._id} value={c._id}>{c.name}</option>)}
-        </select>
-      </div>
-      <div className="card p-0 overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead className="bg-gray-50 border-b border-gray-100">
-              <tr>
-                <th className="table-header">Subject</th><th className="table-header">Code</th>
-                <th className="table-header hidden sm:table-cell">Course</th>
-                <th className="table-header">Status</th><th className="table-header">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-50">
-              {loading ? [...Array(3)].map((_, i) => <tr key={i}><td colSpan={5}><div className="h-8 skeleton m-4" /></td></tr>)
-                : subjects.map(s => (
-                  <tr key={s._id} className="hover:bg-gray-50/50">
-                    <td className="table-cell font-medium text-gray-900">{s.name}</td>
-                    <td className="table-cell font-mono text-xs text-gray-500">{s.code}</td>
-                    <td className="table-cell hidden sm:table-cell text-gray-500">{s.course?.name || '—'}</td>
-                    <td className="table-cell">{s.isActive ? <span className="badge badge-green">Active</span> : <span className="badge badge-red">Inactive</span>}</td>
-                    <td className="table-cell">
-                      <div className="flex gap-1">
-                        <button onClick={() => openEdit(s)} className="p-1.5 text-gray-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg"><Pencil className="w-4 h-4" /></button>
-                        <button onClick={() => setConfirmDelete(s._id)} className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
+
+      <Card className="p-4">
+        <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+          <div className="flex flex-col sm:flex-row gap-3 flex-1">
+            <div className="flex-1">
+              <SearchInput
+                value={search}
+                onChange={setSearch}
+                placeholder="Search subjects by name or code..."
+                ariaLabel="Search subjects"
+              />
+            </div>
+            <select
+              aria-label="Filter by course"
+              className="input-field sm:w-64"
+              value={filterCourse}
+              onChange={(e) => {
+                setLoading(true)
+                setFilterCourse(e.target.value)
+              }}
+            >
+              <option value="">All Courses</option>
+              {courses.map((c) => (
+                <option key={c._id} value={c._id}>{c.name}</option>
+              ))}
+            </select>
+          </div>
+          <span className="text-xs text-gray-500 font-medium tabular-nums">
+            {filtered.length} subject{filtered.length !== 1 ? 's' : ''}
+          </span>
         </div>
-      </div>
-      <Modal isOpen={modal.type === 'add' || modal.type === 'edit'} onClose={closeModal} title={modal.type === 'add' ? 'Add Subject' : 'Edit Subject'}>
+      </Card>
+
+      <DataTable
+        columns={columns}
+        data={filtered}
+        loading={loading}
+        error={error}
+        onRetry={() => {
+          setLoading(true)
+          fetchSubjects()
+        }}
+        emptyState={{
+          icon: BookMarked,
+          title: 'No subjects found',
+          description: filterCourse || search
+            ? 'No subjects match the selected course or search.'
+            : 'Map topics like Python, React, or DSA to your courses.',
+          action: filterCourse || search ? 'Reset Filters' : 'Add Subject',
+          onAction: filterCourse || search
+            ? () => {
+                setSearch('')
+                setLoading(true)
+                setFilterCourse('')
+              }
+            : openAdd,
+        }}
+        mobileRender={(s) => (
+          <div className="space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="font-semibold text-gray-900">{s.name}</p>
+                <p className="text-xs font-mono text-gray-500">{s.code} • {s.course?.name || 'No Course'}</p>
+              </div>
+              <StatusBadge status={s.isActive ? 'active' : 'inactive'} />
+            </div>
+            <div className="flex justify-end gap-1">
+              <Button variant="ghost" size="xs" onClick={() => openEdit(s)}>Edit</Button>
+              <Button variant="ghost" size="xs" className="text-rose-600" onClick={() => setConfirmDelete(s._id)}>Delete</Button>
+            </div>
+          </div>
+        )}
+      />
+
+      <Modal
+        isOpen={modal.type === 'add' || modal.type === 'edit'}
+        onClose={closeModal}
+        title={modal.type === 'add' ? 'Add Subject to Course' : 'Edit Subject'}
+      >
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
           <div className="grid sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Subject Name *</label>
-              <input {...register('name', { required: 'Required' })} className="input-field" placeholder="e.g. Python Programming" />
-              {errors.name && <p className="text-red-500 text-xs mt-1">{errors.name.message}</p>}
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Code *</label>
-              <input {...register('code', { required: 'Required' })} className="input-field" placeholder="e.g. PY-101" />
-            </div>
             <div className="sm:col-span-2">
-              <label className="block text-sm font-medium text-gray-700 mb-1">Course *</label>
-              <select {...register('courseId', { required: 'Select course' })} className="input-field">
-                <option value="">Select course</option>
-                {courses.map(c => <option key={c._id} value={c._id}>{c.name}</option>)}
-              </select>
+              <Select
+                label="Parent Course"
+                required
+                error={errors.courseId?.message}
+                {...register('courseId', { required: 'Select a course' })}
+              >
+                <option value="">Select course...</option>
+                {courses.map((c) => (
+                  <option key={c._id} value={c._id}>{c.name} ({c.code})</option>
+                ))}
+              </Select>
             </div>
+            <Input
+              label="Subject Name"
+              required
+              placeholder="e.g. React.js"
+              error={errors.name?.message}
+              {...register('name', { required: 'Subject name is required' })}
+            />
+            <Input
+              label="Subject Code"
+              required
+              placeholder="e.g. REACT-101"
+              className="font-mono"
+              error={errors.code?.message}
+              {...register('code', { required: 'Subject code is required' })}
+              onChange={(e) => {
+                setCodeEdited(true)
+                setValue('code', e.target.value.toUpperCase())
+              }}
+            />
           </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Description</label>
-            <textarea {...register('description')} rows={2} className="input-field" />
-          </div>
+          <Textarea label="Topics Covered (Optional)" rows={2} placeholder="Brief syllabus summary..." {...register('description')} />
           <div className="flex gap-3 pt-2">
-            <button type="button" onClick={closeModal} className="btn-secondary flex-1">Cancel</button>
-            <button type="submit" className="btn-primary flex-1">Save Subject</button>
+            <Button variant="secondary" onClick={closeModal} className="flex-1">
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" loading={submitting} className="flex-1">
+              Save Subject
+            </Button>
           </div>
         </form>
       </Modal>
-      <ConfirmDialog isOpen={!!confirmDelete} onClose={() => setConfirmDelete(null)} onConfirm={handleDelete} title="Delete Subject" message="Delete this subject?" />
+
+      <ConfirmDialog
+        isOpen={!!confirmDelete}
+        onClose={() => setConfirmDelete(null)}
+        onConfirm={handleDelete}
+        isLoading={deleting}
+        title="Delete Subject"
+        message="Are you sure you want to delete this subject?"
+        confirmLabel="Delete"
+      />
     </div>
   )
 }
-

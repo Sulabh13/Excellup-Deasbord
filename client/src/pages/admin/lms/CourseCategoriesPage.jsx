@@ -1,83 +1,129 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { lmsService } from '../../../services'
-import Modal from '../../../components/ui/Modal'
+import {
+  PageHeader, Card, Modal, Button, Input, Textarea,
+  LoadingSkeleton, ErrorState, EmptyState
+} from '../../../components/ui'
 import { useForm } from 'react-hook-form'
-import { Plus, Layers, Code, Terminal, Database, Cpu } from 'lucide-react'
+import { Plus, Layers } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 export default function CourseCategoriesPage() {
   const [categories, setCategories] = useState([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)
-  const { register, handleSubmit, reset } = useForm()
+  const { register, handleSubmit, reset, formState: { errors } } = useForm()
 
-  const loadCategories = async () => {
-    setLoading(true)
+  const loadCategories = useCallback(async () => {
     try {
       const res = await lmsService.getCategories()
-      setCategories(res.data.data || [])
+      setCategories(res.data?.data || [])
+      setError('')
     } catch {
-      toast.error('Failed to load categories')
+      setError('Failed to load course categories. Please retry.')
     } finally {
       setLoading(false)
     }
-  }
-
-  useEffect(() => {
-    loadCategories()
   }, [])
 
+  useEffect(() => {
+    let active = true
+    Promise.resolve().then(() => {
+      if (active) loadCategories()
+    })
+    return () => { active = false }
+  }, [loadCategories])
+
   const onSubmit = async (data) => {
+    setSubmitting(true)
     try {
       await lmsService.createCategory(data)
       toast.success('Category created!')
       setModalOpen(false)
       reset()
+      setLoading(true)
       loadCategories()
     } catch (err) {
       toast.error(err.response?.data?.message || 'Error creating category')
+    } finally {
+      setSubmitting(false)
     }
   }
 
   return (
     <div className="space-y-6 animate-fade-in">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900">Course Categories</h1>
-          <p className="text-gray-500 text-sm">Organize courses by subject and curriculum domain</p>
-        </div>
-        <button onClick={() => setModalOpen(true)} className="btn-primary flex items-center gap-2 self-start">
-          <Plus className="w-4 h-4" /> Add Category
-        </button>
-      </div>
+      <PageHeader
+        title="Course Categories"
+        description="Organize online courses by subject domain (e.g., Web Dev, Python, Data Science)."
+        breadcrumbs={[
+          { label: 'Admin', to: '/admin' },
+          { label: 'LMS', to: '/admin/lms' },
+          { label: 'Categories' },
+        ]}
+        actions={
+          <Button variant="primary" size="md" leftIcon={Plus} onClick={() => setModalOpen(true)}>
+            Add Category
+          </Button>
+        }
+      />
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {categories.map((cat) => (
-          <div key={cat._id} className="card p-5 hover:shadow-md transition-shadow flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-primary-50 text-primary-600 flex items-center justify-center flex-shrink-0">
-              <Layers className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="font-bold text-gray-900 text-sm">{cat.name}</h3>
-              <p className="text-xs text-gray-500 mt-1">{cat.description || 'No description'}</p>
-            </div>
-          </div>
-        ))}
-      </div>
+      {loading ? (
+        <LoadingSkeleton variant="cards" rows={4} />
+      ) : error ? (
+        <ErrorState
+          message={error}
+          onRetry={() => {
+            setLoading(true)
+            loadCategories()
+          }}
+        />
+      ) : categories.length === 0 ? (
+        <Card>
+          <EmptyState
+            icon={Layers}
+            title="No categories yet"
+            description="Add categories to group your online courses in the catalog."
+            action="Add Category"
+            onAction={() => setModalOpen(true)}
+          />
+        </Card>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {categories.map((cat) => (
+            <Card key={cat._id} className="p-5 flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-primary-50 text-primary-600 flex items-center justify-center flex-shrink-0">
+                <Layers className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="font-semibold text-gray-900 text-sm truncate">{cat.name}</h3>
+                <p className="text-xs text-gray-500 mt-1 line-clamp-2">
+                  {cat.description || 'No description'}
+                </p>
+              </div>
+            </Card>
+          ))}
+        </div>
+      )}
 
       <Modal isOpen={modalOpen} onClose={() => setModalOpen(false)} title="Add Course Category">
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Category Name *</label>
-            <input {...register('name', { required: true })} className="input-field" placeholder="e.g. Artificial Intelligence" />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Description</label>
-            <textarea {...register('description')} className="input-field" placeholder="Category description..." />
-          </div>
+          <Input
+            label="Category Name"
+            required
+            placeholder="e.g. Artificial Intelligence"
+            error={errors.name?.message}
+            {...register('name', { required: 'Category name is required' })}
+          />
+          <Textarea label="Description" placeholder="Category description..." {...register('description')} />
           <div className="flex gap-3 pt-2">
-            <button type="button" onClick={() => setModalOpen(false)} className="btn-secondary flex-1">Cancel</button>
-            <button type="submit" className="btn-primary flex-1">Save Category</button>
+            <Button variant="secondary" onClick={() => setModalOpen(false)} className="flex-1">
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" loading={submitting} className="flex-1">
+              Save Category
+            </Button>
           </div>
         </form>
       </Modal>

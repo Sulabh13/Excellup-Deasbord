@@ -1,17 +1,20 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { lmsService, studentService } from '../../../services'
+import { useAuth } from '../../../context/AuthContext'
 import Modal from '../../../components/ui/Modal'
 import ConfirmDialog from '../../../components/ui/ConfirmDialog'
 import { useForm } from 'react-hook-form'
 import {
-  ArrowLeft, Plus, Video, PlayCircle, FolderPlus,
-  Trash2, Pencil, Users, FileText, CheckCircle2, Clock
+  ArrowLeft, Plus, PlayCircle, FolderPlus,
+  Trash2, Pencil, Users, Clock
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 export default function CourseDetailPage() {
   const { id } = useParams()
+  const { user } = useAuth()
+  const backUrl = user?.role === 'teacher' ? '/teacher/lms/courses' : '/admin/lms/courses'
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [students, setStudents] = useState([])
@@ -139,7 +142,7 @@ export default function CourseDetailPage() {
     <div className="space-y-6 animate-fade-in">
       {/* Top Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <Link to="/admin/lms/courses" className="text-gray-500 hover:text-gray-900 flex items-center gap-1.5 text-sm font-medium">
+        <Link to={backUrl} className="text-gray-500 hover:text-gray-900 flex items-center gap-1.5 text-sm font-medium">
           <ArrowLeft className="w-4 h-4" /> Back to All Courses
         </Link>
         <div className="flex items-center gap-2">

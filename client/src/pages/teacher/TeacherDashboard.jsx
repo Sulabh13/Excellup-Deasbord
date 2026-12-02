@@ -1,111 +1,291 @@
-import { useState, useEffect } from 'react'
-import { dashboardService } from '../../services'
+import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { dashboardService, doubtService, lmsService } from '../../services'
 import { useAuth } from '../../context/AuthContext'
-import { Layers, Users, TestTube2, ClipboardList, Upload, PlusCircle } from 'lucide-react'
-import toast from 'react-hot-toast'
+import {
+  PageHeader, StatsCard, Card, StatusBadge, Button,
+  LoadingSkeleton, ErrorState, EmptyState
+} from '../../components/ui'
+import {
+  Layers, Users, TestTube2, ClipboardList, Upload, PlusCircle,
+  MessageSquareMore, FileText, ArrowRight, Clock, Calendar
+} from 'lucide-react'
 
 export default function TeacherDashboard() {
   const { user } = useAuth()
   const navigate = useNavigate()
   const [data, setData] = useState(null)
+  const [openDoubts, setOpenDoubts] = useState([])
+  const [assignments, setAssignments] = useState([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [refreshTick, setRefreshTick] = useState(0)
 
-  useEffect(() => {
-    dashboardService.getTeacherDashboard()
-      .then(r => setData(r.data.data))
-      .catch(() => toast.error('Failed to load dashboard'))
-      .finally(() => setLoading(false))
+  const loadDashboard = useCallback(async () => {
+    const [dashRes, doubtRes, assignRes] = await Promise.allSettled([
+      dashboardService.getTeacherDashboard(),
+      doubtService.getAll({ status: 'open' }),
+      lmsService.getAllAssignments(),
+    ])
+
+    if (dashRes.status === 'fulfilled') {
+      setData(dashRes.value.data?.data || {})
+      setError('')
+    } else {
+      setError('Unable to load your teaching workspace. Please retry.')
+    }
+
+    if (doubtRes.status === 'fulfilled') {
+      setOpenDoubts(doubtRes.value.data?.data || [])
+    }
+    if (assignRes.status === 'fulfilled') {
+      setAssignments(assignRes.value.data?.data || [])
+    }
+    setLoading(false)
   }, [])
 
-  const quickActions = [
-    { label: 'Mark Attendance', icon: ClipboardList, path: '/teacher/attendance', color: 'bg-blue-50 text-blue-700 hover:bg-blue-100' },
-    { label: 'Upload Notes', icon: Upload, path: '/teacher/notes/upload', color: 'bg-green-50 text-green-700 hover:bg-green-100' },
-    { label: 'Create Test', icon: PlusCircle, path: '/teacher/tests/create', color: 'bg-primary-50 text-primary-700 hover:bg-primary-100' },
-  ]
+  useEffect(() => {
+    let active = true
+    Promise.resolve().then(() => {
+      if (active) loadDashboard()
+    })
+    return () => { active = false }
+  }, [loadDashboard, refreshTick])
 
-  if (loading) return (
-    <div className="space-y-6">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">{[...Array(4)].map((_, i) => <div key={i} className="card skeleton h-24" />)}</div>
-    </div>
+  if (loading) return <LoadingSkeleton variant="page" />
+
+  if (error && !data) {
+    return (
+      <div className="space-y-6 animate-fade-in">
+        <PageHeader title={`Welcome, ${user?.name || 'Teacher'}`} description="Your daily teaching workspace" />
+        <ErrorState
+          message={error}
+          onRetry={() => {
+            setLoading(true)
+            setRefreshTick((t) => t + 1)
+          }}
+        />
+      </div>
+    )
+  }
+
+  const assignedBatches = data?.assignedBatches || []
+  const attendanceTodayMap = new Map(
+    (data?.attendanceToday || []).map((row) => [String(row._id), row.count])
   )
+  const markedTodayCount = assignedBatches.filter((b) => (attendanceTodayMap.get(String(b._id)) || 0) > 0).length
 
   return (
     <div className="space-y-6 animate-fade-in">
-      <div>
-        <h1 className="text-2xl font-bold text-gray-900">Welcome, {user?.name}! 👋</h1>
-        <p className="text-gray-500 text-sm mt-1">Here's your teaching overview for today.</p>
-      </div>
+      <PageHeader
+        title={`Welcome back, ${user?.name || 'Teacher'}`}
+        description="Manage today's attendance, open student doubts, assignments, and tests."
+        actions={
+          <>
+            <Button variant="secondary" size="sm" leftIcon={Upload} onClick={() => navigate('/teacher/materials')}>
+              Upload Material
+            </Button>
+            <Button variant="secondary" size="sm" leftIcon={PlusCircle} onClick={() => navigate('/teacher/tests/create')}>
+              Create Test
+            </Button>
+            <Button variant="primary" size="sm" leftIcon={ClipboardList} onClick={() => navigate('/teacher/attendance')}>
+              Mark Attendance
+            </Button>
+          </>
+        }
+      />
 
-      {/* Stats */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {[
-          { label: 'Assigned Batches', value: data?.assignedBatches?.length ?? 0, icon: Layers, color: 'text-blue-600', bg: 'bg-blue-50' },
-          { label: 'Total Students', value: data?.totalStudents ?? 0, icon: Users, color: 'text-green-600', bg: 'bg-green-50' },
-          { label: 'Upcoming Tests', value: data?.upcomingTests?.length ?? 0, icon: TestTube2, color: 'text-primary-600', bg: 'bg-primary-50' },
-          { label: 'Recent Materials', value: data?.recentMaterials?.length ?? 0, icon: Upload, color: 'text-orange-600', bg: 'bg-orange-50' },
-        ].map(s => (
-          <div key={s.label} className="card flex items-center gap-4">
-            <div className={`w-11 h-11 rounded-xl ${s.bg} flex items-center justify-center flex-shrink-0`}>
-              <s.icon className={`w-5 h-5 ${s.color}`} />
-            </div>
-            <div>
-              <p className="text-xs text-gray-500">{s.label}</p>
-              <p className="text-xl font-bold text-gray-900">{s.value}</p>
-            </div>
-          </div>
-        ))}
-      </div>
+      {/* Row 1: Priority Teaching KPIs */}
+      <section aria-label="Teaching summary" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <StatsCard
+          title="Assigned Batches"
+          value={assignedBatches.length}
+          subtitle={`${markedTodayCount}/${assignedBatches.length} attendance marked today`}
+          icon={Layers}
+          color="blue"
+          onClick={() => navigate('/teacher/batches')}
+        />
+        <StatsCard
+          title="Total Students"
+          value={data?.totalStudents ?? 0}
+          subtitle="Across your active batches"
+          icon={Users}
+          color="green"
+          onClick={() => navigate('/teacher/students')}
+        />
+        <StatsCard
+          title="Open Student Doubts"
+          value={openDoubts.length}
+          subtitle={openDoubts.length > 0 ? 'Needs your reply' : 'All caught up'}
+          icon={MessageSquareMore}
+          color={openDoubts.length > 0 ? 'orange' : 'purple'}
+          onClick={() => navigate('/teacher/doubts')}
+        />
+        <StatsCard
+          title="Upcoming Tests"
+          value={data?.upcomingTests?.length ?? 0}
+          subtitle={`${assignments.length} active assignments`}
+          icon={TestTube2}
+          color="purple"
+          onClick={() => navigate('/teacher/tests')}
+        />
+      </section>
 
-      {/* Quick Actions */}
-      <div className="card">
-        <h3 className="font-semibold text-gray-900 mb-4">Quick Actions</h3>
-        <div className="flex flex-wrap gap-3">
-          {quickActions.map(a => (
-            <button key={a.label} onClick={() => navigate(a.path)} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm transition-colors ${a.color}`}>
-              <a.icon className="w-4 h-4" /> {a.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      {/* Row 2: Today's Classes & Attendance Status */}
+      <Card
+        title="My Batches & Today's Attendance"
+        subtitle="Quickly check schedule and mark daily attendance for each assigned batch"
+        action={
+          <Button variant="ghost" size="xs" rightIcon={ArrowRight} onClick={() => navigate('/teacher/batches')}>
+            All Batches
+          </Button>
+        }
+      >
+        {assignedBatches.length > 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {assignedBatches.map((b) => {
+              const markedCount = attendanceTodayMap.get(String(b._id)) || 0
+              const isMarked = markedCount > 0
 
-      <div className="grid lg:grid-cols-2 gap-6">
-        {/* Assigned Batches */}
-        <div className="card">
-          <h3 className="font-semibold text-gray-900 mb-4">My Batches</h3>
-          <div className="space-y-3">
-            {data?.assignedBatches?.length > 0 ? data.assignedBatches.map(b => (
-              <div key={b._id} className="flex items-center gap-3 p-3 bg-gray-50 rounded-xl">
-                <div className="w-9 h-9 bg-blue-100 rounded-lg flex items-center justify-center text-blue-700 font-bold text-sm flex-shrink-0">{b.name[0]}</div>
-                <div className="min-w-0">
-                  <p className="font-medium text-gray-900 truncate">{b.name}</p>
-                  <p className="text-xs text-gray-400">{b.course?.name} • {b.schedule}</p>
+              return (
+                <div
+                  key={b._id}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl border border-gray-200/80 bg-gray-50/60 hover:bg-white transition-colors"
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-primary-50 text-primary-700 font-bold text-sm flex items-center justify-center flex-shrink-0">
+                      {b.name?.[0]?.toUpperCase() || 'B'}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-semibold text-gray-900 text-sm truncate">{b.name}</p>
+                        <StatusBadge
+                          status={isMarked ? 'completed' : 'pending'}
+                          label={isMarked ? `Marked (${markedCount})` : 'Attendance Pending'}
+                        />
+                      </div>
+                      <p className="text-xs text-gray-500 mt-0.5 truncate">
+                        {b.course?.name || 'Course'} {b.subject?.name ? `• ${b.subject.name}` : ''}
+                      </p>
+                      {b.schedule && (
+                        <p className="text-[11px] text-gray-400 mt-0.5 flex items-center gap-1">
+                          <Clock className="w-3 h-3" aria-hidden="true" /> {b.schedule}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <Button
+                    variant={isMarked ? 'secondary' : 'primary'}
+                    size="xs"
+                    onClick={() => navigate('/teacher/attendance')}
+                    className="self-start sm:self-center flex-shrink-0"
+                  >
+                    {isMarked ? 'Review' : 'Mark Now'}
+                  </Button>
                 </div>
-              </div>
-            )) : <p className="text-gray-400 text-sm">No batches assigned</p>}
+              )
+            })}
           </div>
-        </div>
+        ) : (
+          <EmptyState
+            icon={Layers}
+            title="No batches assigned yet"
+            description="Once the institute administrator assigns batches to you, they will appear here."
+            compact
+          />
+        )}
+      </Card>
 
-        {/* Upcoming Tests */}
-        <div className="card">
-          <h3 className="font-semibold text-gray-900 mb-4">Upcoming Tests</h3>
+      {/* Row 3: Pending Doubts + Upcoming Tests + Assignments */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <Card
+          title="Open Student Doubts"
+          subtitle="Questions awaiting your response"
+          action={
+            <Button variant="ghost" size="xs" rightIcon={ArrowRight} onClick={() => navigate('/teacher/doubts')}>
+              Open Inbox
+            </Button>
+          }
+        >
+          {openDoubts.length > 0 ? (
+            <div className="divide-y divide-gray-100">
+              {openDoubts.slice(0, 5).map((d) => (
+                <div key={d._id} className="py-3 first:pt-0 last:pb-0 flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-gray-900 truncate">{d.subject}</p>
+                    <p className="text-xs text-gray-500 mt-0.5 line-clamp-1">{d.message}</p>
+                    <p className="text-[11px] text-gray-400 mt-1">
+                      From {d.student?.name || 'Student'} {d.student?.studentId ? `(${d.student.studentId})` : ''}
+                    </p>
+                  </div>
+                  <StatusBadge status={d.status} />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <EmptyState
+              icon={MessageSquareMore}
+              title="No open doubts"
+              description="All student queries have been answered."
+              compact
+            />
+          )}
+        </Card>
+
+        <Card
+          title="Upcoming Tests & Assignments"
+          subtitle="Scheduled assessments and active course tasks"
+          action={
+            <Button variant="ghost" size="xs" rightIcon={ArrowRight} onClick={() => navigate('/teacher/lms/assignments')}>
+              Grade Tasks
+            </Button>
+          }
+        >
           <div className="space-y-3">
-            {data?.upcomingTests?.length > 0 ? data.upcomingTests.map(t => (
-              <div key={t._id} className="flex items-center gap-3 p-3 bg-gray-50 rounded-xl">
-                <div className="w-9 h-9 bg-primary-100 rounded-lg flex items-center justify-center flex-shrink-0">
-                  <TestTube2 className="w-4 h-4 text-primary-600" />
+            {(data?.upcomingTests || []).slice(0, 3).map((t) => (
+              <div key={t._id} className="flex items-center gap-3 p-3 rounded-xl bg-gray-50">
+                <div className="w-9 h-9 rounded-lg bg-primary-50 text-primary-600 flex items-center justify-center flex-shrink-0">
+                  <TestTube2 className="w-4 h-4" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="font-medium text-gray-900 truncate">{t.title}</p>
-                  <p className="text-xs text-gray-400">{t.subject?.name}</p>
+                  <p className="text-sm font-medium text-gray-900 truncate">{t.title}</p>
+                  <p className="text-xs text-gray-500 truncate">{t.subject?.name || 'MCQ Assessment'}</p>
                 </div>
-                <span className="text-xs text-gray-400 flex-shrink-0">{new Date(t.startTime).toLocaleDateString('en-IN')}</span>
+                <span className="text-xs text-gray-500 tabular-nums flex items-center gap-1 flex-shrink-0">
+                  <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
+                  {new Date(t.startTime).toLocaleDateString('en-IN')}
+                </span>
               </div>
-            )) : <p className="text-gray-400 text-sm">No upcoming tests</p>}
+            ))}
+
+            {assignments.slice(0, 3).map((a) => (
+              <div key={a._id} className="flex items-center gap-3 p-3 rounded-xl bg-gray-50">
+                <div className="w-9 h-9 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center flex-shrink-0">
+                  <FileText className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium text-gray-900 truncate">{a.title}</p>
+                  <p className="text-xs text-gray-500 truncate">
+                    {a.course?.title || 'LMS Assignment'} • Max {a.maxMarks} marks
+                  </p>
+                </div>
+                <span className="text-xs text-gray-500 tabular-nums flex-shrink-0">
+                  Due {new Date(a.deadline).toLocaleDateString('en-IN')}
+                </span>
+              </div>
+            ))}
+
+            {(data?.upcomingTests?.length || 0) === 0 && assignments.length === 0 && (
+              <EmptyState
+                icon={TestTube2}
+                title="No upcoming tests or assignments"
+                description="Create a test or course assignment whenever ready."
+                compact
+              />
+            )}
           </div>
-        </div>
+        </Card>
       </div>
     </div>
   )
 }
-

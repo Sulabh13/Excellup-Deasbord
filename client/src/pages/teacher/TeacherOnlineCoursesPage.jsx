@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { lmsService } from '../../services'
-import { BookOpen, Video, PlayCircle, Plus, Users, Clock } from 'lucide-react'
+import { BookOpen, Video, PlayCircle, Users } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 export default function TeacherOnlineCoursesPage() {
@@ -85,7 +85,7 @@ export default function TeacherOnlineCoursesPage() {
 
                 <div className="pt-2">
                   <Link
-                    to={`/admin/lms/courses/${course._id}`}
+                    to={`/teacher/lms/courses/${course._id}`}
                     className="w-full btn-primary py-2 text-xs flex items-center justify-center gap-1.5"
                   >
                     <PlayCircle className="w-3.5 h-3.5" /> Manage Chapters & Videos

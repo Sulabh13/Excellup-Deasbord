@@ -10,6 +10,15 @@ import {
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 
+const BRANCH_OPTIONS = [
+  'Coaching',
+  'Online Learning',
+  'Guest Lecture',
+  'Client Project',
+  'Video Media',
+  'Others',
+]
+
 export default function ExpensesPage() {
   const [expenses, setExpenses] = useState([])
   const [stats, setStats] = useState(null)
@@ -17,6 +26,7 @@ export default function ExpensesPage() {
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('')
+  const [branchFilter, setBranchFilter] = useState('')
   const [modal, setModal] = useState({ open: false, mode: 'create', data: null })
   const [confirmDelete, setConfirmDelete] = useState(null)
 
@@ -26,8 +36,8 @@ export default function ExpensesPage() {
     setLoading(true)
     try {
       const [expRes, statRes, catRes] = await Promise.all([
-        financeService.getAllExpenses({ search, category: categoryFilter }),
-        financeService.getExpenseStats(),
+        financeService.getAllExpenses({ search, category: categoryFilter, branch: branchFilter }),
+        financeService.getExpenseStats({ branch: branchFilter }),
         financeService.getExpenseCategories(),
       ])
       setExpenses(expRes.data.data.expenses || [])
@@ -42,11 +52,12 @@ export default function ExpensesPage() {
 
   useEffect(() => {
     loadData()
-  }, [search, categoryFilter])
+  }, [search, categoryFilter, branchFilter])
 
   const openAdd = () => {
     reset()
     setValue('category', categories[0] || 'Rent')
+    setValue('branch', branchFilter || 'Coaching')
     setValue('paymentMode', 'Cash')
     setValue('expenseDate', new Date().toISOString().split('T')[0])
     setModal({ open: true, mode: 'create', data: null })
@@ -56,6 +67,7 @@ export default function ExpensesPage() {
     reset()
     setValue('title', exp.title)
     setValue('category', exp.category)
+    setValue('branch', exp.branch || 'Coaching')
     setValue('amount', exp.amount)
     setValue('expenseDate', exp.expenseDate ? exp.expenseDate.split('T')[0] : '')
     setValue('paymentMode', exp.paymentMode)
@@ -175,6 +187,16 @@ export default function ExpensesPage() {
         </div>
         <select
           className="input-field w-auto"
+          value={branchFilter}
+          onChange={(e) => setBranchFilter(e.target.value)}
+        >
+          <option value="">All Branches</option>
+          {BRANCH_OPTIONS.map((b) => (
+            <option key={b} value={b}>{b}</option>
+          ))}
+        </select>
+        <select
+          className="input-field w-auto"
           value={categoryFilter}
           onChange={(e) => setCategoryFilter(e.target.value)}
         >
@@ -192,6 +214,7 @@ export default function ExpensesPage() {
             <thead className="bg-gray-50 border-b border-gray-100 text-gray-600 font-semibold text-xs uppercase tracking-wider">
               <tr>
                 <th className="py-3 px-4">Title / Purpose</th>
+                <th className="py-3 px-4">Branch</th>
                 <th className="py-3 px-4">Category</th>
                 <th className="py-3 px-4 text-right">Amount (₹)</th>
                 <th className="py-3 px-4">Date</th>
@@ -203,11 +226,11 @@ export default function ExpensesPage() {
             <tbody className="divide-y divide-gray-100 font-medium">
               {loading ? (
                 [...Array(5)].map((_, i) => (
-                  <tr key={i}><td colSpan={7} className="p-4"><div className="h-6 bg-gray-100 rounded animate-pulse" /></td></tr>
+                  <tr key={i}><td colSpan={8} className="p-4"><div className="h-6 bg-gray-100 rounded animate-pulse" /></td></tr>
                 ))
               ) : expenses.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="p-10 text-center text-gray-400">
+                  <td colSpan={8} className="p-10 text-center text-gray-400">
                     No expense records found.
                   </td>
                 </tr>
@@ -217,6 +240,9 @@ export default function ExpensesPage() {
                     <td className="py-3 px-4">
                       <p className="font-bold text-gray-900">{exp.title}</p>
                       {exp.description && <p className="text-xs text-gray-400 line-clamp-1">{exp.description}</p>}
+                    </td>
+                    <td className="py-3 px-4">
+                      <span className="badge badge-blue text-[11px]">{exp.branch || 'Coaching'}</span>
                     </td>
                     <td className="py-3 px-4">
                       <span className="badge badge-purple text-[11px]">{exp.category}</span>
@@ -274,6 +300,14 @@ export default function ExpensesPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Branch *</label>
+              <select {...register('branch', { required: true })} className="input-field">
+                {BRANCH_OPTIONS.map((b) => (
+                  <option key={b} value={b}>{b}</option>
+                ))}
+              </select>
+            </div>
+            <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Category *</label>
               <select {...register('category', { required: true })} className="input-field">
                 {categories.map((c) => (
@@ -281,6 +315,9 @@ export default function ExpensesPage() {
                 ))}
               </select>
             </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Amount (₹) *</label>
               <input
@@ -290,13 +327,13 @@ export default function ExpensesPage() {
                 placeholder="1000"
               />
             </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Expense Date</label>
               <input type="date" {...register('expenseDate')} className="input-field" />
             </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Payment Mode</label>
               <select {...register('paymentMode')} className="input-field">
@@ -308,11 +345,10 @@ export default function ExpensesPage() {
                 <option value="Other">Other</option>
               </select>
             </div>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Paid To (Vendor / Person)</label>
-            <input {...register('paidTo')} className="input-field" placeholder="e.g. Gupta Book Depot" />
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Paid To (Vendor / Person)</label>
+              <input {...register('paidTo')} className="input-field" placeholder="e.g. Gupta Book Depot" />
+            </div>
           </div>
 
           <div>

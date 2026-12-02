@@ -1,5 +1,24 @@
 import Modal from './Modal'
-import { AlertTriangle } from 'lucide-react'
+import Button from './Button'
+import { AlertTriangle, HelpCircle } from 'lucide-react'
+
+const variantConfig = {
+  danger: {
+    iconBg: 'bg-rose-100 text-rose-600',
+    buttonVariant: 'danger',
+    Icon: AlertTriangle,
+  },
+  warning: {
+    iconBg: 'bg-amber-100 text-amber-600',
+    buttonVariant: 'primary',
+    Icon: AlertTriangle,
+  },
+  primary: {
+    iconBg: 'bg-primary-100 text-primary-600',
+    buttonVariant: 'primary',
+    Icon: HelpCircle,
+  },
+}
 
 const ConfirmDialog = ({
   isOpen,
@@ -9,33 +28,36 @@ const ConfirmDialog = ({
   message = 'Are you sure you want to proceed?',
   confirmLabel = 'Confirm',
   cancelLabel = 'Cancel',
+  variant = 'danger',
   isLoading = false,
 }) => {
+  const cfg = variantConfig[variant] || variantConfig.danger
+  const Icon = cfg.Icon
+
   return (
     <Modal isOpen={isOpen} onClose={onClose} title={title} size="sm">
       <div className="flex flex-col items-center text-center gap-4">
-        <div className="w-14 h-14 rounded-full bg-red-100 flex items-center justify-center">
-          <AlertTriangle className="w-7 h-7 text-red-600" />
+        <div className={`w-14 h-14 rounded-full flex items-center justify-center ${cfg.iconBg}`}>
+          <Icon className="w-7 h-7" aria-hidden="true" />
         </div>
         <p className="text-gray-600 text-sm leading-relaxed">{message}</p>
         <div className="flex gap-3 w-full mt-2">
-          <button
+          <Button
+            variant="secondary"
             onClick={onClose}
             disabled={isLoading}
-            className="flex-1 px-4 py-2.5 rounded-lg border border-gray-200 text-gray-700 font-medium text-sm hover:bg-gray-50 transition-colors disabled:opacity-50"
+            className="flex-1"
           >
             {cancelLabel}
-          </button>
-          <button
+          </Button>
+          <Button
+            variant={cfg.buttonVariant}
             onClick={onConfirm}
-            disabled={isLoading}
-            className="flex-1 px-4 py-2.5 rounded-lg bg-red-600 text-white font-medium text-sm hover:bg-red-700 transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
+            loading={isLoading}
+            className="flex-1"
           >
-            {isLoading && (
-              <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-            )}
             {confirmLabel}
-          </button>
+          </Button>
         </div>
       </div>
     </Modal>

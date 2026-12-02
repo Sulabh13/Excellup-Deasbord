@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { Search, X } from 'lucide-react'
 
-const SearchInput = ({ value, onChange, placeholder = 'Search...', className = '' }) => {
+const SearchInput = ({
+  value,
+  onChange,
+  placeholder = 'Search...',
+  ariaLabel = 'Search',
+  className = '',
+}) => {
   const [localValue, setLocalValue] = useState(value || '')
   const debounceRef = useRef(null)
 
@@ -30,18 +36,21 @@ const SearchInput = ({ value, onChange, placeholder = 'Search...', className = '
 
   return (
     <div className={`relative flex items-center ${className}`}>
-      <Search className="absolute left-3 w-4 h-4 text-gray-400 pointer-events-none" />
+      <Search className="absolute left-3 w-4 h-4 text-gray-400 pointer-events-none" aria-hidden="true" />
       <input
         type="text"
         value={localValue}
         onChange={handleChange}
         placeholder={placeholder}
-        className="w-full pl-9 pr-8 py-2.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white placeholder-gray-400"
+        aria-label={ariaLabel}
+        className="w-full min-h-[40px] pl-9 pr-9 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white text-gray-900 placeholder-gray-400 transition-colors"
       />
       {localValue && (
         <button
+          type="button"
           onClick={handleClear}
-          className="absolute right-3 text-gray-400 hover:text-gray-600 transition-colors"
+          aria-label="Clear search"
+          className="absolute right-2.5 p-1 text-gray-400 hover:text-gray-600 rounded transition-colors"
         >
           <X className="w-4 h-4" />
         </button>

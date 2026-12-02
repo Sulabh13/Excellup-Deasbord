@@ -1,5 +1,6 @@
 const Batch = require('../models/Batch');
 const Enrollment = require('../models/Enrollment');
+const StudentProfile = require('../models/StudentProfile');
 
 /**
  * Escape special regular expression characters in user-supplied search strings
@@ -45,28 +46,55 @@ const getTeacherBatchIds = async (teacherId) => {
 };
 
 /**
- * Verify if a student is actively enrolled in a specific batch.
+ * Verify if a student is actively enrolled in a specific batch (via Enrollment OR StudentProfile.batch).
  */
 const isStudentEnrolledInBatch = async (studentId, batchId) => {
   if (!studentId || !batchId) return false;
-  const enrollment = await Enrollment.findOne({
-    student: studentId,
-    batch: batchId,
-    status: 'active',
-  }).select('_id');
-  return Boolean(enrollment);
+  const [enrollment, profile] = await Promise.all([
+    Enrollment.findOne({
+      student: studentId,
+      batch: batchId,
+      status: 'active',
+    }).select('_id'),
+    StudentProfile.findOne({
+      user: studentId,
+      batch: batchId,
+    }).select('_id'),
+  ]);
+  return Boolean(enrollment || profile);
 };
 
 /**
- * Get all active batch IDs a student is enrolled in.
+ * Get all active batch IDs a student belongs to (combining active Enrollments and StudentProfile.batch).
  */
 const getStudentBatchIds = async (studentId) => {
   if (!studentId) return [];
-  const enrollments = await Enrollment.find({
-    student: studentId,
-    status: 'active',
-  }).select('batch');
-  return enrollments.map((e) => e.batch);
+  const [enrollments, profile] = await Promise.all([
+    Enrollment.find({
+      student: studentId,
+      status: 'active',
+    }).select('batch'),
+    StudentProfile.findOne({ user: studentId }).select('batch'),
+  ]);
+  const seen = new Set();
+  const ids = [];
+  enrollments.forEach((e) => {
+    if (e.batch) {
+      const s = e.batch.toString();
+      if (!seen.has(s)) {
+        seen.add(s);
+        ids.push(e.batch);
+      }
+    }
+  });
+  if (profile?.batch) {
+    const s = profile.batch.toString();
+    if (!seen.has(s)) {
+      seen.add(s);
+      ids.push(profile.batch);
+    }
+  }
+  return ids;
 };
 
 /**

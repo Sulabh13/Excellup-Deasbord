@@ -1,6 +1,7 @@
 const VideoLecture = require('../models/VideoLecture');
 const LectureProgress = require('../models/LectureProgress');
 const OnlineCourse = require('../models/OnlineCourse');
+const { hasCourseAccess } = require('../utils/security');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
 
 // @desc    Create a new video lecture
@@ -44,6 +45,14 @@ exports.createLecture = async (req, res, next) => {
 // @access  Protected
 exports.getLecturesByCourse = async (req, res, next) => {
   try {
+    const courseDoc = await OnlineCourse.findById(req.params.courseId);
+    if (!courseDoc) return errorResponse(res, 'Course not found', 404);
+
+    const allowed = await hasCourseAccess(req.user, courseDoc);
+    if (!allowed) {
+      return errorResponse(res, 'You must be enrolled in this course to view lectures', 403);
+    }
+
     const lectures = await VideoLecture.find({ course: req.params.courseId })
       .populate('module', 'title order')
       .sort({ order: 1, createdAt: 1 });
@@ -62,9 +71,24 @@ exports.updateLecture = async (req, res, next) => {
     const lecture = await VideoLecture.findById(req.params.id);
     if (!lecture) return errorResponse(res, 'Lecture not found', 404);
 
+    const courseDoc = await OnlineCourse.findById(lecture.course);
+    if (courseDoc && req.user.role !== 'admin' && courseDoc.teacher.toString() !== req.user._id.toString()) {
+      return errorResponse(res, 'Not authorized to update this lecture', 403);
+    }
+
+    const allowedFields = [
+      'module', 'title', 'description', 'videoType', 'videoUrl',
+      'duration', 'durationMinutes', 'thumbnail', 'order', 'isPublished', 'resources',
+    ];
+    const updates = {};
+    allowedFields.forEach((f) => {
+      if (req.body[f] !== undefined) updates[f] = req.body[f];
+    });
+    if (updates.module === '') updates.module = null;
+
     const updated = await VideoLecture.findByIdAndUpdate(
       req.params.id,
-      { $set: req.body },
+      { $set: updates },
       { new: true, runValidators: true }
     );
 
@@ -81,6 +105,11 @@ exports.deleteLecture = async (req, res, next) => {
   try {
     const lecture = await VideoLecture.findById(req.params.id);
     if (!lecture) return errorResponse(res, 'Lecture not found', 404);
+
+    const courseDoc = await OnlineCourse.findById(lecture.course);
+    if (courseDoc && req.user.role !== 'admin' && courseDoc.teacher.toString() !== req.user._id.toString()) {
+      return errorResponse(res, 'Not authorized to delete this lecture', 403);
+    }
 
     await LectureProgress.deleteMany({ lecture: lecture._id });
     await VideoLecture.findByIdAndDelete(req.params.id);
@@ -103,11 +132,17 @@ exports.updateProgress = async (req, res, next) => {
     const lecture = await VideoLecture.findById(lectureId);
     if (!lecture) return errorResponse(res, 'Lecture not found', 404);
 
+    const courseDoc = await OnlineCourse.findById(lecture.course);
+    const enrolled = await hasCourseAccess(req.user, courseDoc);
+    if (!enrolled) {
+      return errorResponse(res, 'You are not enrolled in this course', 403);
+    }
+
     const updateData = {};
-    if (lastWatchedTime !== undefined) updateData.lastWatchedTime = Number(lastWatchedTime);
+    if (lastWatchedTime !== undefined) updateData.lastWatchedTime = Math.max(0, Number(lastWatchedTime) || 0);
     if (isCompleted !== undefined) {
       updateData.isCompleted = Boolean(isCompleted);
-      if (isCompleted) updateData.completedAt = new Date();
+      updateData.completedAt = isCompleted ? new Date() : null;
     }
 
     const progress = await LectureProgress.findOneAndUpdate(

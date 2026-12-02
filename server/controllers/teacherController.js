@@ -1,15 +1,38 @@
 const User = require('../models/User');
 const TeacherProfile = require('../models/TeacherProfile');
 const Batch = require('../models/Batch');
+const { escapeRegex } = require('../utils/security');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
+
+const syncTeacherBatches = async (teacherUserId, batchIds) => {
+  if (!Array.isArray(batchIds)) return;
+  const cleanIds = batchIds.filter(Boolean).map(String);
+
+  // Unassign teacher from batches removed from their list
+  await Batch.updateMany(
+    { teacher: teacherUserId, _id: { $nin: cleanIds } },
+    { $set: { teacher: null } }
+  );
+
+  // Assign teacher on selected batches
+  if (cleanIds.length > 0) {
+    await Batch.updateMany(
+      { _id: { $in: cleanIds } },
+      { $set: { teacher: teacherUserId } }
+    );
+  }
+};
 
 // @desc    Create a new teacher
 // @route   POST /api/teachers
 // @access  Private (admin)
 exports.createTeacher = async (req, res, next) => {
   try {
-    const { name, email, password, phone, address, qualification, experience, subjects } =
-      req.body;
+    const {
+      name, email, password, phone, address,
+      qualification, experience, subjects,
+      assignedBatches, salary, salaryType,
+    } = req.body;
 
     if (!name || !email || !password) {
       return errorResponse(res, 'Name, email and password are required', 400);
@@ -25,14 +48,23 @@ exports.createTeacher = async (req, res, next) => {
       role: 'teacher',
     });
 
+    const batchList = Array.isArray(assignedBatches) ? assignedBatches.filter(Boolean) : [];
+
     const profile = await TeacherProfile.create({
       user: user._id,
       phone: phone || null,
       address: address || null,
       qualification: qualification || null,
-      experience: experience || 0,
-      subjects: subjects || [],
+      experience: Number(experience || 0),
+      subjects: Array.isArray(subjects) ? subjects : [],
+      assignedBatches: batchList,
+      salary: Math.max(0, Number(salary || 0)),
+      salaryType: ['monthly', 'hourly', 'per-batch'].includes(salaryType) ? salaryType : 'monthly',
     });
+
+    if (batchList.length > 0) {
+      await syncTeacherBatches(user._id, batchList);
+    }
 
     return successResponse(
       res,
@@ -58,12 +90,13 @@ exports.getAllTeachers = async (req, res, next) => {
     const profileFilter = {};
     if (status) profileFilter.status = status;
 
-    if (search) {
+    if (search && String(search).trim()) {
+      const safe = escapeRegex(String(search).trim());
       const matched = await User.find({
         role: 'teacher',
         $or: [
-          { name: { $regex: search, $options: 'i' } },
-          { email: { $regex: search, $options: 'i' } },
+          { name: { $regex: safe, $options: 'i' } },
+          { email: { $regex: safe, $options: 'i' } },
         ],
       }).select('_id');
       profileFilter.user = { $in: matched.map((u) => u._id) };
@@ -112,7 +145,10 @@ exports.getTeacherById = async (req, res, next) => {
 // @access  Private (admin)
 exports.updateTeacher = async (req, res, next) => {
   try {
-    const { name, email, phone, address, qualification, experience, subjects, status } = req.body;
+    const {
+      name, email, phone, address, qualification, experience,
+      subjects, status, assignedBatches, salary, salaryType,
+    } = req.body;
 
     const user = await User.findById(req.params.id);
     if (!user || user.role !== 'teacher') {
@@ -123,15 +159,37 @@ exports.updateTeacher = async (req, res, next) => {
     if (email) user.email = email.toLowerCase();
     await user.save();
 
+    const profileUpdates = {};
+    if (phone !== undefined) profileUpdates.phone = phone;
+    if (address !== undefined) profileUpdates.address = address;
+    if (qualification !== undefined) profileUpdates.qualification = qualification;
+    if (experience !== undefined) profileUpdates.experience = Number(experience || 0);
+    if (subjects !== undefined) profileUpdates.subjects = subjects;
+    if (status !== undefined) profileUpdates.status = status;
+    if (salary !== undefined) profileUpdates.salary = Math.max(0, Number(salary || 0));
+    if (salaryType !== undefined && ['monthly', 'hourly', 'per-batch'].includes(salaryType)) {
+      profileUpdates.salaryType = salaryType;
+    }
+    if (Array.isArray(assignedBatches)) {
+      profileUpdates.assignedBatches = assignedBatches.filter(Boolean);
+    }
+
     const profile = await TeacherProfile.findOneAndUpdate(
       { user: user._id },
-      { phone, address, qualification, experience, subjects, status },
-      { new: true, runValidators: true }
+      { $set: profileUpdates },
+      { new: true, upsert: true, runValidators: true }
     )
       .populate('subjects', 'name code')
       .populate('assignedBatches', 'name batchCode');
 
-    return successResponse(res, { user, profile }, 'Teacher updated successfully');
+    if (Array.isArray(assignedBatches)) {
+      await syncTeacherBatches(user._id, assignedBatches);
+    }
+
+    const safeUser = user.toObject();
+    delete safeUser.password;
+
+    return successResponse(res, { user: safeUser, profile }, 'Teacher updated successfully');
   } catch (err) {
     next(err);
   }
@@ -160,6 +218,10 @@ exports.deleteTeacher = async (req, res, next) => {
 // @access  Private (admin, teacher)
 exports.getTeacherBatches = async (req, res, next) => {
   try {
+    if (req.user.role === 'teacher' && req.params.id !== req.user._id.toString()) {
+      return errorResponse(res, 'Not authorized to view another teacher batches', 403);
+    }
+
     const batches = await Batch.find({ teacher: req.params.id, isActive: true })
       .populate('course', 'name code')
       .populate('subject', 'name code')
@@ -187,18 +249,13 @@ exports.assignBatchToTeacher = async (req, res, next) => {
       return errorResponse(res, 'Teacher not found', 404);
     }
 
-    // Set teacher on batch
     batch.teacher = user._id;
     await batch.save();
 
-    // Add to teacher profile's assignedBatches
-    const profile = await TeacherProfile.findOne({ user: user._id });
-    if (profile) {
-      if (!profile.assignedBatches.includes(batchId)) {
-        profile.assignedBatches.push(batchId);
-        await profile.save();
-      }
-    }
+    await TeacherProfile.findOneAndUpdate(
+      { user: user._id },
+      { $addToSet: { assignedBatches: batchId } }
+    );
 
     return successResponse(res, batch, 'Batch assigned to teacher successfully');
   } catch (err) {

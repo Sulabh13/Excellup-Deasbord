@@ -2,10 +2,12 @@ const StudentFee = require('../models/StudentFee');
 const FeePayment = require('../models/FeePayment');
 const Expense = require('../models/Expense');
 const IncomeTransaction = require('../models/IncomeTransaction');
+const BranchProject = require('../models/BranchProject');
+const { FINANCE_BRANCHES } = require('../models/BranchProject');
 const Course = require('../models/Course');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
 
-// @desc    Get real-time Finance Dashboard statistics & charts
+// @desc    Get real-time Multi-Branch Finance Dashboard statistics & charts
 // @route   GET /api/finance/reports/dashboard
 // @access  Private (Admin)
 exports.getFinanceDashboardStats = async (req, res, next) => {
@@ -13,9 +15,8 @@ exports.getFinanceDashboardStats = async (req, res, next) => {
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const startOfYear = new Date(now.getFullYear(), 0, 1);
 
-    // 1. Fee aggregation from StudentFee
+    // 1. Coaching Student Fee aggregation
     const feeTotals = await StudentFee.aggregate([
       {
         $group: {
@@ -28,68 +29,108 @@ exports.getFinanceDashboardStats = async (req, res, next) => {
     ]);
 
     const totalExpected = feeTotals[0]?.totalExpected || 0;
-    const totalPending = feeTotals[0]?.totalPending || 0;
+    const totalPendingCoaching = feeTotals[0]?.totalPending || 0;
 
-    // 2. Real-time cash collected from FeePayment records
+    // 2. Collected coaching fees
     const allPayments = await FeePayment.aggregate([
       { $group: { _id: null, total: { $sum: '$amountPaid' } } },
     ]);
     const totalFeesCollected = allPayments[0]?.total || 0;
 
-    // Today's collection
     const todayPayments = await FeePayment.aggregate([
       { $match: { paymentDate: { $gte: startOfToday } } },
       { $group: { _id: null, total: { $sum: '$amountPaid' } } },
     ]);
     const todayCollection = todayPayments[0]?.total || 0;
 
-    // This month's collection
     const monthPayments = await FeePayment.aggregate([
       { $match: { paymentDate: { $gte: startOfMonth } } },
       { $group: { _id: null, total: { $sum: '$amountPaid' } } },
     ]);
     const monthCollection = monthPayments[0]?.total || 0;
 
-    // 3. Expenses
-    const allExpenses = await Expense.aggregate([
-      { $group: { _id: null, total: { $sum: '$amount' } } },
+    // 3. Branch projects pending amounts
+    const branchProjectsPendingAgg = await BranchProject.aggregate([
+      { $match: { status: { $ne: 'Cancelled' } } },
+      { $group: { _id: '$branch', pending: { $sum: '$pendingAmount' }, agreed: { $sum: '$agreedAmount' }, received: { $sum: '$receivedAmount' } } },
     ]);
-    const totalExpenses = allExpenses[0]?.total || 0;
+    const branchPendingMap = {};
+    let totalBranchPending = 0;
+    branchProjectsPendingAgg.forEach((b) => {
+      branchPendingMap[b._id] = b.pending || 0;
+      totalBranchPending += b.pending || 0;
+    });
 
-    const monthExpenses = await Expense.aggregate([
-      { $match: { expenseDate: { $gte: startOfMonth } } },
-      { $group: { _id: null, total: { $sum: '$amount' } } },
-    ]);
-    const monthExpenseTotal = monthExpenses[0]?.total || 0;
-
-    // 4. Total Income (Actual collected fees + other income sources)
-    const otherIncome = await IncomeTransaction.aggregate([
+    // 4. Other Income Transactions grouped by branch (excluding Student Course Fees to avoid double counting FeePayment)
+    const otherIncomeByBranchAgg = await IncomeTransaction.aggregate([
       { $match: { source: { $ne: 'Student Course Fees' } } },
-      { $group: { _id: null, total: { $sum: '$amount' } } },
+      { $group: { _id: '$branch', total: { $sum: '$amount' } } },
     ]);
-    const totalOtherIncome = otherIncome[0]?.total || 0;
 
-    const netIncome = totalFeesCollected + totalOtherIncome;
-    const netProfit = netIncome - totalExpenses;
+    const branchRevenue = {};
+    FINANCE_BRANCHES.forEach((b) => { branchRevenue[b] = 0; });
+    branchRevenue.Coaching = totalFeesCollected;
 
-    // 5. Monthly breakdown for past 6 months (for Recharts)
+    let totalOtherIncome = 0;
+    otherIncomeByBranchAgg.forEach((row) => {
+      const b = FINANCE_BRANCHES.includes(row._id) ? row._id : 'Others';
+      branchRevenue[b] = (branchRevenue[b] || 0) + (row.total || 0);
+      totalOtherIncome += row.total || 0;
+    });
+
+    const totalRevenue = totalFeesCollected + totalOtherIncome;
+    const totalPendingAmount = totalPendingCoaching + totalBranchPending;
+
+    // 5. Expenses total & by branch
+    const [allExpensesAgg, monthExpensesAgg, expenseByBranchAgg] = await Promise.all([
+      Expense.aggregate([{ $group: { _id: null, total: { $sum: '$amount' } } }]),
+      Expense.aggregate([{ $match: { expenseDate: { $gte: startOfMonth } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
+      Expense.aggregate([{ $group: { _id: '$branch', total: { $sum: '$amount' } } }]),
+    ]);
+
+    const totalExpenses = allExpensesAgg[0]?.total || 0;
+    const monthExpenseTotal = monthExpensesAgg[0]?.total || 0;
+
+    const branchExpenses = {};
+    FINANCE_BRANCHES.forEach((b) => { branchExpenses[b] = 0; });
+    expenseByBranchAgg.forEach((row) => {
+      const b = FINANCE_BRANCHES.includes(row._id) ? row._id : 'Others';
+      branchExpenses[b] = (branchExpenses[b] || 0) + (row.total || 0);
+    });
+
+    const inFundAmount = totalRevenue - totalExpenses;
+
+    const branchBreakdown = FINANCE_BRANCHES.map((branch) => ({
+      branch,
+      revenue: branchRevenue[branch] || 0,
+      expense: branchExpenses[branch] || 0,
+      pending: branch === 'Coaching' ? totalPendingCoaching : (branchPendingMap[branch] || 0),
+      net: (branchRevenue[branch] || 0) - (branchExpenses[branch] || 0),
+    }));
+
+    // 6. Monthly breakdown for past 6 months (combined revenue vs expenses)
     const monthlyTrend = [];
     for (let i = 5; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
       const nextD = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
       const monthLabel = d.toLocaleString('default', { month: 'short' });
 
-      const mCollection = await FeePayment.aggregate([
-        { $match: { paymentDate: { $gte: d, $lt: nextD } } },
-        { $group: { _id: null, total: { $sum: '$amountPaid' } } },
+      const [mCollection, mOtherIncome, mExpense] = await Promise.all([
+        FeePayment.aggregate([
+          { $match: { paymentDate: { $gte: d, $lt: nextD } } },
+          { $group: { _id: null, total: { $sum: '$amountPaid' } } },
+        ]),
+        IncomeTransaction.aggregate([
+          { $match: { source: { $ne: 'Student Course Fees' }, date: { $gte: d, $lt: nextD } } },
+          { $group: { _id: null, total: { $sum: '$amount' } } },
+        ]),
+        Expense.aggregate([
+          { $match: { expenseDate: { $gte: d, $lt: nextD } } },
+          { $group: { _id: null, total: { $sum: '$amount' } } },
+        ]),
       ]);
 
-      const mExpense = await Expense.aggregate([
-        { $match: { expenseDate: { $gte: d, $lt: nextD } } },
-        { $group: { _id: null, total: { $sum: '$amount' } } },
-      ]);
-
-      const incomeVal = mCollection[0]?.total || 0;
+      const incomeVal = (mCollection[0]?.total || 0) + (mOtherIncome[0]?.total || 0);
       const expenseVal = mExpense[0]?.total || 0;
 
       monthlyTrend.push({
@@ -100,7 +141,7 @@ exports.getFinanceDashboardStats = async (req, res, next) => {
       });
     }
 
-    // 6. Course-wise collection
+    // 7. Course-wise collection
     const courseWise = await StudentFee.aggregate([
       {
         $group: {
@@ -126,16 +167,22 @@ exports.getFinanceDashboardStats = async (req, res, next) => {
 
     return successResponse(res, {
       cards: {
+        totalRevenue,
+        totalExpenses,
+        totalPendingAmount,
+        inFundAmount,
         totalFeesExpected: totalExpected,
         totalFeesCollected,
-        totalPendingFees: totalPending,
+        totalPendingFees: totalPendingCoaching,
         todayCollection,
         thisMonthCollection: monthCollection,
-        totalExpenses,
         thisMonthExpense: monthExpenseTotal,
-        netIncome,
-        netProfit,
+        netIncome: totalRevenue,
+        netProfit: inFundAmount,
       },
+      branchRevenue,
+      branchExpenses,
+      branchBreakdown,
       monthlyTrend,
       courseWise: populatedCourseWise,
     });
@@ -175,9 +222,9 @@ exports.exportReportCSV = async (req, res, next) => {
     } else if (type === 'expenses') {
       const expenses = await Expense.find().populate('addedBy', 'name');
 
-      csvData = 'Date,Title,Category,Amount,Payment Mode,Paid To,Added By\n';
+      csvData = 'Date,Branch,Title,Category,Amount,Payment Mode,Paid To,Added By\n';
       expenses.forEach((e) => {
-        csvData += `"${e.expenseDate ? e.expenseDate.toISOString().split('T')[0] : ''}","${e.title}","${e.category}",${e.amount},"${e.paymentMode}","${e.paidTo || ''}","${e.addedBy?.name || ''}"\n`;
+        csvData += `"${e.expenseDate ? e.expenseDate.toISOString().split('T')[0] : ''}","${e.branch || 'Coaching'}","${e.title}","${e.category}",${e.amount},"${e.paymentMode}","${e.paidTo || ''}","${e.addedBy?.name || ''}"\n`;
       });
     } else {
       return errorResponse(res, 'Invalid report type', 400);

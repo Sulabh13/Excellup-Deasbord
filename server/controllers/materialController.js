@@ -1,6 +1,9 @@
+const fs = require('fs');
+const path = require('path');
 const StudyMaterial = require('../models/StudyMaterial');
 const Enrollment = require('../models/Enrollment');
 const cloudinary = require('../config/cloudinary');
+const { escapeRegex, isTeacherAssignedToBatch } = require('../utils/security');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
 
 // @desc    Upload study material
@@ -14,6 +17,13 @@ exports.uploadMaterial = async (req, res, next) => {
 
     const targetBatch = batch || batchId || null;
     const targetSubject = subject || subjectId || null;
+
+    if (req.user.role === 'teacher' && targetBatch) {
+      const assigned = await isTeacherAssignedToBatch(req.user._id, targetBatch);
+      if (!assigned) {
+        return errorResponse(res, 'Not authorized to upload materials to this batch', 403);
+      }
+    }
 
     const materialData = {
       title,
@@ -67,8 +77,8 @@ exports.getMaterials = async (req, res, next) => {
     const filter = { isActive: true };
     if (batch) filter.batch = batch;
     if (subject) filter.subject = subject;
-    if (topic) filter.topic = { $regex: topic, $options: 'i' };
-    if (search) filter.title = { $regex: search, $options: 'i' };
+    if (topic) filter.topic = { $regex: escapeRegex(topic), $options: 'i' };
+    if (search) filter.title = { $regex: escapeRegex(search), $options: 'i' };
 
     // Students can only see materials from their enrolled batches
     if (req.user.role === 'student') {
@@ -191,14 +201,22 @@ exports.deleteMaterial = async (req, res, next) => {
       return errorResponse(res, 'Not authorized to delete this material', 403);
     }
 
-    // Delete file from Cloudinary
+    // Delete file from Cloudinary or local uploads directory
     if (material.fileUrl) {
-      try {
-        const urlParts = material.fileUrl.split('/');
-        const fileWithExt = urlParts.slice(-2).join('/');
-        const publicId = fileWithExt.replace(/\.[^.]+$/, '');
-        await cloudinary.uploader.destroy(publicId, { resource_type: 'auto' });
-      } catch (_) {}
+      if (material.fileUrl.includes('/uploads/')) {
+        try {
+          const fileName = material.fileUrl.split('/uploads/').pop();
+          const localPath = path.join(__dirname, '../uploads', path.basename(fileName));
+          if (fs.existsSync(localPath)) fs.unlinkSync(localPath);
+        } catch (_) {}
+      } else {
+        try {
+          const urlParts = material.fileUrl.split('/');
+          const fileWithExt = urlParts.slice(-2).join('/');
+          const publicId = fileWithExt.replace(/\.[^.]+$/, '');
+          await cloudinary.uploader.destroy(publicId, { resource_type: 'auto' });
+        } catch (_) {}
+      }
     }
 
     await StudyMaterial.findByIdAndDelete(req.params.id);

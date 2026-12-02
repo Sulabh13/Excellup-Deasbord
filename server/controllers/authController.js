@@ -164,8 +164,10 @@ exports.login = async (req, res, next) => {
 exports.logout = async (req, res, next) => {
   try {
     res.cookie('token', '', {
-      expires: new Date(Date.now()),
+      expires: new Date(0),
       httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'strict',
     });
     return successResponse(res, null, 'Logged out successfully');
   } catch (err) {
@@ -266,6 +268,10 @@ exports.resetPassword = async (req, res, next) => {
 
     if (!user) {
       return errorResponse(res, 'Invalid or expired reset token', 400);
+    }
+
+    if (!user.isActive) {
+      return errorResponse(res, 'Your account has been deactivated. Contact admin.', 401);
     }
 
     user.password = password;

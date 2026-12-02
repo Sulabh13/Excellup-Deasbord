@@ -6,10 +6,11 @@ const { successResponse, errorResponse } = require('../utils/apiResponse');
 // @access  Private (Admin)
 exports.getAllIncome = async (req, res, next) => {
   try {
-    const { source, paymentMode, startDate, endDate, page = 1, limit = 20 } = req.query;
+    const { source, branch, paymentMode, startDate, endDate, page = 1, limit = 20 } = req.query;
     const filter = {};
 
     if (source) filter.source = source;
+    if (branch) filter.branch = branch;
     if (paymentMode) filter.paymentMode = paymentMode;
 
     if (startDate || endDate) {
@@ -51,17 +52,19 @@ exports.getAllIncome = async (req, res, next) => {
 // @access  Private (Admin)
 exports.createIncome = async (req, res, next) => {
   try {
-    const { source, amount, date, paymentMode, description, studentId } = req.body;
+    const { source, branch, partyName, amount, date, paymentMode, description, studentId } = req.body;
 
     if (!amount || Number(amount) <= 0) {
       return errorResponse(res, 'Valid income amount is required', 400);
     }
 
-    const transactionId = `INC-${Date.now()}`;
+    const transactionId = `INC-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 
     const income = await IncomeTransaction.create({
       transactionId,
       source: source || 'Other Income',
+      branch: branch || 'Coaching',
+      partyName: partyName || '',
       amount: Number(amount),
       date: date ? new Date(date) : new Date(),
       paymentMode: paymentMode || 'Cash',

@@ -1,5 +1,6 @@
 const Expense = require('../models/Expense');
 const { ExpenseCategories } = require('../models/Expense');
+const { escapeRegex } = require('../utils/security');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
 
 // @desc    Get all expenses with filters and pagination
@@ -7,10 +8,11 @@ const { successResponse, errorResponse } = require('../utils/apiResponse');
 // @access  Private (Admin)
 exports.getAllExpenses = async (req, res, next) => {
   try {
-    const { category, paymentMode, startDate, endDate, search, page = 1, limit = 20 } = req.query;
+    const { category, branch, paymentMode, startDate, endDate, search, page = 1, limit = 20 } = req.query;
     const filter = {};
 
     if (category) filter.category = category;
+    if (branch) filter.branch = branch;
     if (paymentMode) filter.paymentMode = paymentMode;
 
     if (startDate || endDate) {
@@ -24,10 +26,11 @@ exports.getAllExpenses = async (req, res, next) => {
     }
 
     if (search && search.trim()) {
+      const safe = escapeRegex(search.trim());
       filter.$or = [
-        { title: { $regex: search.trim(), $options: 'i' } },
-        { paidTo: { $regex: search.trim(), $options: 'i' } },
-        { description: { $regex: search.trim(), $options: 'i' } },
+        { title: { $regex: safe, $options: 'i' } },
+        { paidTo: { $regex: safe, $options: 'i' } },
+        { description: { $regex: safe, $options: 'i' } },
       ];
     }
 
@@ -63,28 +66,31 @@ exports.getExpenseStats = async (req, res, next) => {
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
     const startOfYear = new Date(now.getFullYear(), 0, 1);
+    const branchMatch = req.query.branch ? { branch: req.query.branch } : {};
 
     const todayExpenses = await Expense.aggregate([
-      { $match: { expenseDate: { $gte: startOfToday } } },
+      { $match: { ...branchMatch, expenseDate: { $gte: startOfToday } } },
       { $group: { _id: null, total: { $sum: '$amount' } } },
     ]);
 
     const monthExpenses = await Expense.aggregate([
-      { $match: { expenseDate: { $gte: startOfMonth } } },
+      { $match: { ...branchMatch, expenseDate: { $gte: startOfMonth } } },
       { $group: { _id: null, total: { $sum: '$amount' } } },
     ]);
 
     const yearExpenses = await Expense.aggregate([
-      { $match: { expenseDate: { $gte: startOfYear } } },
+      { $match: { ...branchMatch, expenseDate: { $gte: startOfYear } } },
       { $group: { _id: null, total: { $sum: '$amount' } } },
     ]);
 
     const totalAllTime = await Expense.aggregate([
+      ...(req.query.branch ? [{ $match: branchMatch }] : []),
       { $group: { _id: null, total: { $sum: '$amount' } } },
     ]);
 
     // Category breakdown
     const categoryBreakdown = await Expense.aggregate([
+      ...(req.query.branch ? [{ $match: branchMatch }] : []),
       { $group: { _id: '$category', total: { $sum: '$amount' }, count: { $sum: 1 } } },
       { $sort: { total: -1 } },
     ]);
@@ -109,7 +115,7 @@ exports.getExpenseStats = async (req, res, next) => {
 // @access  Private (Admin)
 exports.createExpense = async (req, res, next) => {
   try {
-    const { title, category, amount, expenseDate, paymentMode, paidTo, description, attachmentUrl } = req.body;
+    const { title, category, branch, amount, expenseDate, paymentMode, paidTo, description, attachmentUrl } = req.body;
 
     if (!title || !category || !amount || Number(amount) <= 0) {
       return errorResponse(res, 'Title, category, and valid amount are required', 400);
@@ -118,6 +124,7 @@ exports.createExpense = async (req, res, next) => {
     const expense = await Expense.create({
       title,
       category,
+      branch: branch || 'Coaching',
       amount: Number(amount),
       expenseDate: expenseDate ? new Date(expenseDate) : new Date(),
       paymentMode: paymentMode || 'Cash',
@@ -142,9 +149,19 @@ exports.updateExpense = async (req, res, next) => {
     const expense = await Expense.findById(req.params.id);
     if (!expense) return errorResponse(res, 'Expense not found', 404);
 
+    const allowedFields = [
+      'title', 'category', 'branch', 'amount', 'expenseDate',
+      'paymentMode', 'paidTo', 'description', 'attachmentUrl',
+    ];
+    const updates = {};
+    allowedFields.forEach((f) => {
+      if (req.body[f] !== undefined) updates[f] = req.body[f];
+    });
+    if (updates.amount !== undefined) updates.amount = Number(updates.amount);
+
     const updated = await Expense.findByIdAndUpdate(
       req.params.id,
-      { $set: req.body },
+      { $set: updates },
       { new: true, runValidators: true }
     ).populate('addedBy', 'name email');
 

@@ -9,6 +9,9 @@ const TestAttempt = require('../models/TestAttempt');
 const Enrollment = require('../models/Enrollment');
 const Announcement = require('../models/Announcement');
 const StudyMaterial = require('../models/StudyMaterial');
+const OnlineCourse = require('../models/OnlineCourse');
+const VideoLecture = require('../models/VideoLecture');
+const LectureProgress = require('../models/LectureProgress');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
 
 // ─── ADMIN DASHBOARD ────────────────────────────────────────────────
@@ -125,14 +128,21 @@ exports.getTeacherDashboard = async (req, res) => {
   }
 };
 
-// ─── STUDENT DASHBOARD ───────────────────────────────────────────────
+    // ─── STUDENT DASHBOARD ───────────────────────────────────────────────
 exports.getStudentDashboard = async (req, res) => {
   try {
     const enrollment = await Enrollment.findOne({ student: req.user._id, status: 'active' })
-      .populate('batch').populate({ path: 'batch', populate: { path: 'teacher', select: 'name' } });
+      .populate({
+        path: 'batch',
+        populate: [
+          { path: 'teacher', select: 'name email' },
+          { path: 'course', select: 'name code duration deliveryMode' },
+        ],
+      });
 
     const profile = await StudentProfile.findOne({ user: req.user._id })
-      .populate('course', 'name').populate('batch', 'name');
+      .populate('course', 'name code duration deliveryMode')
+      .populate('batch', 'name batchCode schedule startDate endDate');
 
     // Attendance summary
     const totalAttendance = await Attendance.countDocuments({ student: req.user._id });
@@ -141,16 +151,71 @@ exports.getStudentDashboard = async (req, res) => {
     const attendancePercentage = totalAttendance > 0
       ? Math.round(((presentCount + lateCount) / totalAttendance) * 100) : 0;
 
-    // Upcoming tests for student's batch
-    const batchId = enrollment?.batch?._id;
+    // Batch / LMS progression calculation
+    const activeBatch = enrollment?.batch || profile?.batch;
+    const batchId = activeBatch?._id;
     const now = new Date();
-    const upcomingTests = batchId ? await MCQTest.find({
-      batch: batchId, startTime: { $gt: now }, status: { $ne: 'draft' },
+
+    let batchProgressPercent = 0;
+    let daysRemaining = null;
+    if (activeBatch?.startDate && activeBatch?.endDate) {
+      const startMs = new Date(activeBatch.startDate).getTime();
+      const endMs = new Date(activeBatch.endDate).getTime();
+      if (endMs > startMs) {
+        const elapsed = Math.max(0, Math.min(endMs - startMs, now.getTime() - startMs));
+        batchProgressPercent = Math.round((elapsed / (endMs - startMs)) * 100);
+        daysRemaining = Math.max(0, Math.ceil((endMs - now.getTime()) / (1000 * 60 * 60 * 24)));
+      }
+    }
+
+    // LMS progress summary for student
+    const enrolledOnline = await OnlineCourse.find({
+      status: 'published',
+      $or: [
+        { enrolledStudents: req.user._id },
+        ...(batchId ? [{ assignedBatches: batchId }] : []),
+      ],
+    }).select('_id title duration level');
+
+    const onlineIds = enrolledOnline.map((c) => c._id);
+    const [totalLectures, completedLectures] = await Promise.all([
+      onlineIds.length > 0 ? VideoLecture.countDocuments({ course: { $in: onlineIds }, isPublished: true }) : 0,
+      onlineIds.length > 0 ? LectureProgress.countDocuments({ student: req.user._id, course: { $in: onlineIds }, isCompleted: true }) : 0,
+    ]);
+    const lmsProgressPercent = totalLectures > 0 ? Math.round((completedLectures / totalLectures) * 100) : 0;
+
+    const batchProgress = {
+      batchName: activeBatch?.name || null,
+      batchCode: activeBatch?.batchCode || null,
+      courseName: activeBatch?.course?.name || profile?.course?.name || null,
+      duration: activeBatch?.course?.duration || profile?.course?.duration || '6 Months',
+      schedule: activeBatch?.schedule || null,
+      startDate: activeBatch?.startDate || null,
+      endDate: activeBatch?.endDate || null,
+      daysRemaining,
+      progressPercent:
+        profile?.learningMode === 'online'
+          ? lmsProgressPercent
+          : batchProgressPercent || lmsProgressPercent || attendancePercentage,
+      lmsProgressPercent,
+      completedLectures,
+      totalLectures,
+      enrolledOnlineCount: enrolledOnline.length,
+    };
+
+    // Upcoming & Active tests for student's batch (supports multi-batch tests)
+    const batchQuery = batchId ? { $or: [{ batch: batchId }, { batches: batchId }] } : null;
+    const upcomingTests = batchQuery ? await MCQTest.find({
+      ...batchQuery, startTime: { $gt: now }, status: { $ne: 'draft' },
     }).populate('subject', 'name').sort('startTime').limit(5) : [];
 
-    // Active tests
-    const activeTests = batchId ? await MCQTest.find({
-      batch: batchId, startTime: { $lte: now }, endTime: { $gte: now }, status: { $ne: 'draft' },
+    const activeTests = batchQuery ? await MCQTest.find({
+      ...batchQuery,
+      status: { $in: ['active', 'scheduled'] },
+      $and: [
+        { $or: [{ startTime: null }, { startTime: { $lte: now } }] },
+        { $or: [{ endTime: null }, { endTime: { $gte: now } }] },
+      ],
     }).populate('subject', 'name') : [];
 
     // Recent materials
@@ -165,13 +230,46 @@ exports.getStudentDashboard = async (req, res) => {
     // Announcements
     const announcements = await Announcement.find({
       isActive: true,
-      $or: [{ targetRole: 'all' }, { targetRole: 'student' }],
-      $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
+      $and: [
+        { $or: [{ targetRole: 'all' }, { targetRole: 'student' }] },
+        { $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }] },
+        { $or: [{ batch: null }, ...(batchId ? [{ batch: batchId }] : [])] },
+      ],
     }).sort('-createdAt').limit(5);
+
+    // Course slideshow combining active Offline Courses & published Online Courses
+    const [offlineCourses, onlineCoursesCatalog] = await Promise.all([
+      Course.find({ isActive: true }).select('name code duration fees deliveryMode').sort({ createdAt: -1 }).limit(8),
+      OnlineCourse.find({ status: 'published' }).select('title duration level courseType price thumbnail categoryName').sort({ createdAt: -1 }).limit(8),
+    ]);
+
+    const slideshowCourses = [
+      ...offlineCourses.map((c) => ({
+        _id: c._id,
+        kind: c.deliveryMode === 'online' ? 'Online' : 'Offline',
+        title: c.name,
+        subtitle: c.code,
+        duration: c.duration || '6 Months',
+        meta: c.fees ? `₹${c.fees.toLocaleString('en-IN')}` : 'Institute Program',
+        link: '/student/batch',
+      })),
+      ...onlineCoursesCatalog.map((c) => ({
+        _id: c._id,
+        kind: 'Online',
+        title: c.title,
+        subtitle: c.categoryName || 'LMS Course',
+        duration: c.duration || 'Self-Paced',
+        meta: c.courseType === 'Free' || !c.price ? 'Free' : `₹${c.price.toLocaleString('en-IN')}`,
+        thumbnail: c.thumbnail,
+        link: `/student/learning/${c._id}`,
+      })),
+    ];
 
     successResponse(res, {
       profile,
       enrollment,
+      batchProgress,
+      slideshowCourses,
       attendance: { total: totalAttendance, present: presentCount, late: lateCount, percentage: attendancePercentage },
       upcomingTests,
       activeTests,

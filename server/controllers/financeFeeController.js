@@ -3,17 +3,29 @@ const FeePayment = require('../models/FeePayment');
 const FeeStructure = require('../models/FeeStructure');
 const IncomeTransaction = require('../models/IncomeTransaction');
 const Course = require('../models/Course');
-const Batch = require('../models/Batch');
 const User = require('../models/User');
 const StudentProfile = require('../models/StudentProfile');
+const { escapeRegex } = require('../utils/security');
+const { notifyUsers } = require('../utils/notify');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
 
-// Helper to generate unique receipt numbers: EXC-REC-2026-0001
+// Collision-safe receipt generator: EXC-REC-2026-0001
 const generateReceiptNumber = async () => {
   const year = new Date().getFullYear();
-  const count = await FeePayment.countDocuments();
-  const seq = String(count + 1).padStart(4, '0');
-  return `EXC-REC-${year}-${seq}`;
+  const prefix = `EXC-REC-${year}-`;
+  const lastPayment = await FeePayment.findOne({
+    receiptNumber: { $regex: `^${prefix}` },
+  })
+    .sort({ receiptNumber: -1 })
+    .select('receiptNumber');
+
+  let nextNum = 1;
+  if (lastPayment && lastPayment.receiptNumber) {
+    const parts = lastPayment.receiptNumber.split('-');
+    const parsed = parseInt(parts[parts.length - 1], 10);
+    if (!Number.isNaN(parsed)) nextNum = parsed + 1;
+  }
+  return `${prefix}${String(nextNum).padStart(4, '0')}`;
 };
 
 // @desc    Get all course fee structures
@@ -50,10 +62,10 @@ exports.saveFeeStructure = async (req, res, next) => {
       {
         course: courseId,
         courseName: courseDoc.name,
-        totalFees: Number(totalFees),
-        admissionFee: Number(admissionFee || 0),
-        registrationFee: Number(registrationFee || 0),
-        installmentOptions: Number(installmentOptions || 1),
+        totalFees: Math.max(0, Number(totalFees)),
+        admissionFee: Math.max(0, Number(admissionFee || 0)),
+        registrationFee: Math.max(0, Number(registrationFee || 0)),
+        installmentOptions: Math.max(1, Number(installmentOptions || 1)),
         discountPolicy: discountPolicy || '',
         notes: notes || '',
         isActive: true,
@@ -80,7 +92,7 @@ exports.getAllStudentFees = async (req, res, next) => {
     if (paymentStatus) filter.paymentStatus = paymentStatus;
 
     if (search && search.trim()) {
-      const q = search.trim();
+      const q = escapeRegex(search.trim());
       const matchedUsers = await User.find({
         role: 'student',
         $or: [
@@ -92,7 +104,9 @@ exports.getAllStudentFees = async (req, res, next) => {
       filter.student = { $in: matchedUsers.map((u) => u._id) };
     }
 
-    const skip = (parseInt(page, 10) - 1) * parseInt(limit, 10);
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+    const skip = (pageNum - 1) * limitNum;
     const total = await StudentFee.countDocuments(filter);
 
     const studentFees = await StudentFee.find(filter)
@@ -101,15 +115,15 @@ exports.getAllStudentFees = async (req, res, next) => {
       .populate('batch', 'name batchCode')
       .sort({ updatedAt: -1 })
       .skip(skip)
-      .limit(parseInt(limit, 10));
+      .limit(limitNum);
 
     return successResponse(res, {
       studentFees,
       pagination: {
         total,
-        page: parseInt(page, 10),
-        limit: parseInt(limit, 10),
-        pages: Math.ceil(total / limit) || 1,
+        page: pageNum,
+        limit: limitNum,
+        pages: Math.ceil(total / limitNum) || 1,
       },
     });
   } catch (err) {
@@ -128,16 +142,22 @@ exports.getStudentFeeById = async (req, res, next) => {
       return errorResponse(res, 'Not authorized', 403);
     }
 
-    const feeRecord = await StudentFee.findOne({ student: studentId })
+    const feeRecords = await StudentFee.find({ student: studentId })
       .populate('student', 'name email studentId')
       .populate('course', 'name code')
-      .populate('batch', 'name batchCode');
+      .populate('batch', 'name batchCode')
+      .sort({ createdAt: -1 });
 
     const paymentHistory = await FeePayment.find({ student: studentId })
+      .populate('course', 'name code')
       .populate('collectedBy', 'name email')
       .sort({ paymentDate: -1 });
 
-    return successResponse(res, { feeRecord, paymentHistory });
+    return successResponse(res, {
+      feeRecord: feeRecords[0] || null,
+      feeRecords,
+      paymentHistory,
+    });
   } catch (err) {
     next(err);
   }
@@ -150,15 +170,21 @@ exports.getMyFees = async (req, res, next) => {
   try {
     const studentId = req.user._id;
 
-    const feeRecord = await StudentFee.findOne({ student: studentId })
+    const feeRecords = await StudentFee.find({ student: studentId })
       .populate('course', 'name code')
-      .populate('batch', 'name batchCode');
+      .populate('batch', 'name batchCode')
+      .sort({ createdAt: -1 });
 
     const paymentHistory = await FeePayment.find({ student: studentId })
+      .populate('course', 'name code')
       .populate('collectedBy', 'name email')
       .sort({ paymentDate: -1 });
 
-    return successResponse(res, { feeRecord, paymentHistory });
+    return successResponse(res, {
+      feeRecord: feeRecords[0] || null,
+      feeRecords,
+      paymentHistory,
+    });
   } catch (err) {
     next(err);
   }
@@ -177,11 +203,25 @@ exports.assignStudentFee = async (req, res, next) => {
 
     const total = Number(totalCourseFees);
     const disc = Number(discount || 0);
-    const finalPayable = Math.max(0, total - disc);
+    if (Number.isNaN(total) || total < 0 || Number.isNaN(disc) || disc < 0) {
+      return errorResponse(res, 'Total fees and discount must be non-negative numbers', 400);
+    }
+    if (disc > total) {
+      return errorResponse(res, 'Discount cannot exceed total course fees', 400);
+    }
 
-    // Check if existing fee record exists
-    let existing = await StudentFee.findOne({ student: studentId, course: courseId });
+    const finalPayable = Math.max(0, total - disc);
+    const existing = await StudentFee.findOne({ student: studentId, course: courseId });
     const amountPaid = existing ? existing.amountPaid : 0;
+
+    if (finalPayable < amountPaid) {
+      return errorResponse(
+        res,
+        `Final payable (${finalPayable}) cannot be less than already paid amount (${amountPaid})`,
+        400
+      );
+    }
+
     const remainingBalance = Math.max(0, finalPayable - amountPaid);
 
     let status = 'Pending';
@@ -189,7 +229,6 @@ exports.assignStudentFee = async (req, res, next) => {
     else if (amountPaid > 0) status = 'Partially Paid';
     else if (dueDate && new Date(dueDate) < new Date()) status = 'Overdue';
 
-    // Generate installment schedule if requested
     const numInst = Math.max(1, Number(installmentsCount || 1));
     const instAmount = Math.round(finalPayable / numInst);
     const schedule = [];
@@ -200,24 +239,26 @@ exports.assignStudentFee = async (req, res, next) => {
       const instDueDate = new Date(baseDueDate);
       instDueDate.setMonth(instDueDate.getMonth() + (i - 1));
 
-      // Calculate if this installment is already covered by existing amountPaid
-      const coveredUpTo = amountPaid;
-      const thisInstTarget = instAmount * i;
-      const isPaid = coveredUpTo >= thisInstTarget;
+      const thisInstAmount = i === numInst ? finalPayable - instAmount * (numInst - 1) : instAmount;
+      const cumulativeTarget = i === numInst ? finalPayable : instAmount * i;
+      const isPaid = amountPaid >= cumulativeTarget && thisInstAmount > 0 ? true : amountPaid >= cumulativeTarget;
 
       schedule.push({
         installmentNo: i,
-        amount: i === numInst ? finalPayable - instAmount * (numInst - 1) : instAmount,
+        amount: thisInstAmount,
         dueDate: instDueDate,
         status: isPaid ? 'Paid' : instDueDate < new Date() ? 'Overdue' : 'Pending',
         paidDate: isPaid ? new Date() : null,
       });
     }
 
+    const profile = await StudentProfile.findOne({ user: studentId }).select('_id');
+
     const updated = await StudentFee.findOneAndUpdate(
       { student: studentId, course: courseId },
       {
         student: studentId,
+        studentProfile: profile?._id || null,
         course: courseId,
         batch: batchId || null,
         totalCourseFees: total,
@@ -236,6 +277,13 @@ exports.assignStudentFee = async (req, res, next) => {
       .populate('course', 'name code')
       .populate('batch', 'name batchCode');
 
+    notifyUsers([studentId], {
+      title: 'Fee Structure Assigned',
+      message: `Course fee of ₹${finalPayable.toLocaleString('en-IN')} has been assigned for ${updated.course?.name || 'your course'}.`,
+      type: 'info',
+      link: '/student/fees',
+    });
+
     return successResponse(res, updated, 'Student fee assigned successfully');
   } catch (err) {
     next(err);
@@ -247,7 +295,7 @@ exports.assignStudentFee = async (req, res, next) => {
 // @access  Private (Admin)
 exports.collectPayment = async (req, res, next) => {
   try {
-    const { studentId, courseId, amount, paymentMode, transactionId, installmentNo, notes, paymentDate } = req.body;
+    const { studentId, courseId, studentFeeId, amount, paymentMode, transactionId, installmentNo, notes, paymentDate } = req.body;
 
     if (!studentId || !amount || Number(amount) <= 0) {
       return errorResponse(res, 'Student and valid payment amount are required', 400);
@@ -255,43 +303,40 @@ exports.collectPayment = async (req, res, next) => {
 
     const payAmount = Number(amount);
 
-    // Find student fee record
-    let studentFee = await StudentFee.findOne({ student: studentId });
-    if (!studentFee && courseId) {
+    let studentFee = null;
+    if (studentFeeId) {
+      studentFee = await StudentFee.findOne({ _id: studentFeeId, student: studentId });
+    } else if (courseId) {
       studentFee = await StudentFee.findOne({ student: studentId, course: courseId });
     }
+    if (!studentFee && !courseId && !studentFeeId) {
+      studentFee = await StudentFee.findOne({ student: studentId, remainingBalance: { $gt: 0 } })
+        || await StudentFee.findOne({ student: studentId });
+    }
+
     if (!studentFee) {
       return errorResponse(res, 'Student fee record not found. Please assign fee first.', 404);
+    }
+
+    if (studentFee.remainingBalance <= 0) {
+      return errorResponse(res, 'This student fee account is already fully paid.', 400);
+    }
+
+    if (payAmount > studentFee.remainingBalance) {
+      return errorResponse(
+        res,
+        `Payment amount (₹${payAmount}) exceeds remaining balance (₹${studentFee.remainingBalance})`,
+        400
+      );
     }
 
     const previousPaid = studentFee.amountPaid || 0;
     const newPaid = previousPaid + payAmount;
     const newBalance = Math.max(0, studentFee.finalPayable - newPaid);
+    const paymentStatus = newBalance === 0 ? 'Paid' : 'Partially Paid';
 
-    let paymentStatus = 'Partially Paid';
-    if (newBalance === 0) paymentStatus = 'Paid';
-
-    // Update student fee record
-    studentFee.amountPaid = newPaid;
-    studentFee.remainingBalance = newBalance;
-    studentFee.paymentStatus = paymentStatus;
-
-    // Update installment schedule if applicable
-    let cumulative = 0;
-    studentFee.installmentSchedule.forEach((inst) => {
-      cumulative += inst.amount;
-      if (newPaid >= cumulative) {
-        inst.status = 'Paid';
-        if (!inst.paidDate) inst.paidDate = new Date();
-      }
-    });
-
-    await studentFee.save();
-
-    // Generate unique receipt number
     const receiptNumber = await generateReceiptNumber();
 
-    // Create payment transaction record
     const payment = await FeePayment.create({
       receiptNumber,
       student: studentId,
@@ -309,7 +354,22 @@ exports.collectPayment = async (req, res, next) => {
       collectedBy: req.user._id,
     });
 
-    // Auto-record into IncomeTransaction (avoids double counting)
+    studentFee.amountPaid = newPaid;
+    studentFee.remainingBalance = newBalance;
+    studentFee.paymentStatus = paymentStatus;
+
+    let cumulative = 0;
+    studentFee.installmentSchedule.forEach((inst) => {
+      cumulative += inst.amount;
+      if (newPaid >= cumulative) {
+        inst.status = 'Paid';
+        if (!inst.paidDate) inst.paidDate = payment.paymentDate;
+        if (!inst.paymentRef) inst.paymentRef = payment._id;
+      }
+    });
+
+    await studentFee.save();
+
     await IncomeTransaction.create({
       transactionId: receiptNumber,
       source: 'Student Course Fees',
@@ -321,6 +381,13 @@ exports.collectPayment = async (req, res, next) => {
       description: `Course fee payment from student. Receipt: ${receiptNumber}`,
       recordedBy: req.user._id,
     }).catch(() => {});
+
+    notifyUsers([studentId], {
+      title: 'Fee Payment Receipt Generated',
+      message: `Payment of ₹${payAmount.toLocaleString('en-IN')} received. Receipt #${receiptNumber}.`,
+      type: 'success',
+      link: '/student/fees',
+    });
 
     const populatedPayment = await FeePayment.findById(payment._id)
       .populate('student', 'name email studentId')
@@ -341,7 +408,7 @@ exports.collectPayment = async (req, res, next) => {
 
 // @desc    Get payment receipt details
 // @route   GET /api/finance/payments/receipt/:receiptId
-// @access  Protected
+// @access  Protected (Admin or owning student)
 exports.getPaymentReceipt = async (req, res, next) => {
   try {
     const payment = await FeePayment.findById(req.params.receiptId)
@@ -352,6 +419,13 @@ exports.getPaymentReceipt = async (req, res, next) => {
       .populate('collectedBy', 'name email');
 
     if (!payment) return errorResponse(res, 'Payment receipt not found', 404);
+
+    if (
+      req.user.role !== 'admin' &&
+      payment.student?._id?.toString() !== req.user._id.toString()
+    ) {
+      return errorResponse(res, 'Not authorized to view this payment receipt', 403);
+    }
 
     return successResponse(res, payment);
   } catch (err) {
@@ -364,7 +438,7 @@ exports.getPaymentReceipt = async (req, res, next) => {
 // @access  Private (Admin)
 exports.getPendingFees = async (req, res, next) => {
   try {
-    const { course, batch, overdueOnly, search } = req.query;
+    const { course, batch, overdueOnly } = req.query;
     const filter = { remainingBalance: { $gt: 0 } };
 
     if (course) filter.course = course;
@@ -387,4 +461,8 @@ exports.getPendingFees = async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+};
+
+module.exports._internals = {
+  generateReceiptNumber,
 };

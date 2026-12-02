@@ -7,6 +7,7 @@ const TestAttempt = require('../models/TestAttempt');
 const Course = require('../models/Course');
 const Batch = require('../models/Batch');
 const generateStudentId = require('../utils/generateStudentId');
+const { escapeRegex, getTeacherBatchIds } = require('../utils/security');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
 
 /**
@@ -66,7 +67,7 @@ exports.createStudent = async (req, res, next) => {
   try {
     const {
       name, email, password, phone, address, guardianName, guardianPhone,
-      course, batch, courseId, batchId,
+      course, batch, courseId, batchId, learningMode,
     } = req.body;
 
     const selectedCourse = course || courseId || null;
@@ -98,6 +99,7 @@ exports.createStudent = async (req, res, next) => {
       address: address || null,
       guardianName: guardianName || null,
       guardianPhone: guardianPhone || null,
+      learningMode: ['offline', 'online', 'hybrid'].includes(learningMode) ? learningMode : 'offline',
       status: 'active',
     });
 
@@ -128,43 +130,46 @@ exports.getAllStudents = async (req, res, next) => {
     const page = parseInt(req.query.page, 10) || 1;
     const limit = parseInt(req.query.limit, 10) || 20;
     const skip = (page - 1) * limit;
-    const { search, batch, course, status, batchId, courseId } = req.query;
+    const { search, batch, course, status, batchId, courseId, learningMode } = req.query;
 
     const selectedBatch = batch || batchId;
     const selectedCourse = course || courseId;
-
-    // Ensure any student users missing a profile have one created
-    const studentUsers = await User.find({ role: 'student' }).select('_id studentId');
-    for (const u of studentUsers) {
-      const exists = await StudentProfile.findOne({ user: u._id });
-      if (!exists) {
-        await StudentProfile.create({
-          user: u._id,
-          studentId: u.studentId || (await generateStudentId()),
-          status: 'active',
-        }).catch(() => {});
-      }
-    }
 
     // Build profile filter
     const profileFilter = {};
     if (selectedBatch) profileFilter.batch = selectedBatch;
     if (selectedCourse) profileFilter.course = selectedCourse;
     if (status) profileFilter.status = status;
+    if (learningMode) profileFilter.learningMode = learningMode;
+
+    // Teachers can only view students in their assigned batches
+    let allowedUserIds = null;
+    if (req.user.role === 'teacher') {
+      const teacherBatchIds = await getTeacherBatchIds(req.user._id);
+      const enrollments = await Enrollment.find({
+        batch: { $in: teacherBatchIds },
+        status: 'active',
+      }).select('student');
+      allowedUserIds = enrollments.map((e) => e.student);
+      profileFilter.user = { $in: allowedUserIds };
+    }
 
     // If searching, match user name/email/studentId
     if (search && search.trim()) {
-      const q = search.trim();
-      const matchedUsers = await User.find({
+      const q = escapeRegex(search.trim());
+      const userSearchFilter = {
         role: 'student',
         $or: [
           { name: { $regex: q, $options: 'i' } },
           { email: { $regex: q, $options: 'i' } },
           { studentId: { $regex: q, $options: 'i' } },
         ],
-      }).select('_id');
-      const userIds = matchedUsers.map((u) => u._id);
-      profileFilter.user = { $in: userIds };
+      };
+      if (allowedUserIds !== null) {
+        userSearchFilter._id = { $in: allowedUserIds };
+      }
+      const matchedUsers = await User.find(userSearchFilter).select('_id');
+      profileFilter.user = { $in: matchedUsers.map((u) => u._id) };
     }
 
     const total = await StudentProfile.countDocuments(profileFilter);
@@ -195,9 +200,20 @@ exports.getStudentById = async (req, res, next) => {
       return errorResponse(res, 'Student not found', 404);
     }
 
-    // Students can only view their own profile
+    // Students can only view their own profile; teachers only their batch students
     if (req.user.role === 'student' && req.user._id.toString() !== user._id.toString()) {
       return errorResponse(res, 'Not authorized to view this profile', 403);
+    }
+    if (req.user.role === 'teacher') {
+      const teacherBatchIds = await getTeacherBatchIds(req.user._id);
+      const enrolledInTeacherBatch = await Enrollment.findOne({
+        student: user._id,
+        batch: { $in: teacherBatchIds },
+        status: 'active',
+      });
+      if (!enrolledInTeacherBatch) {
+        return errorResponse(res, 'Not authorized to view this student', 403);
+      }
     }
 
     const populatedProfile = await StudentProfile.findOne({ user: user._id })
@@ -229,7 +245,7 @@ exports.updateStudent = async (req, res, next) => {
   try {
     const {
       name, email, phone, address, guardianName, guardianPhone,
-      course, batch, courseId, batchId, status,
+      course, batch, courseId, batchId, status, learningMode,
     } = req.body;
 
     const selectedCourse = course || courseId;
@@ -252,6 +268,9 @@ exports.updateStudent = async (req, res, next) => {
     if (selectedCourse !== undefined) updateFields.course = selectedCourse || null;
     if (selectedBatch !== undefined) updateFields.batch = selectedBatch || null;
     if (status !== undefined) updateFields.status = status;
+    if (learningMode !== undefined && ['offline', 'online', 'hybrid'].includes(learningMode)) {
+      updateFields.learningMode = learningMode;
+    }
 
     const profile = await StudentProfile.findOneAndUpdate(
       { user: user._id },
@@ -311,6 +330,17 @@ exports.getStudentAttendanceSummary = async (req, res, next) => {
     if (req.user.role === 'student' && req.user._id.toString() !== user._id.toString()) {
       return errorResponse(res, 'Not authorized', 403);
     }
+    if (req.user.role === 'teacher') {
+      const teacherBatchIds = await getTeacherBatchIds(req.user._id);
+      const enrolledInTeacherBatch = await Enrollment.findOne({
+        student: user._id,
+        batch: { $in: teacherBatchIds },
+        status: 'active',
+      });
+      if (!enrolledInTeacherBatch) {
+        return errorResponse(res, 'Not authorized', 403);
+      }
+    }
 
     const records = await Attendance.find({ student: user._id });
     const total = records.length;
@@ -337,6 +367,17 @@ exports.getStudentTestHistory = async (req, res, next) => {
 
     if (req.user.role === 'student' && req.user._id.toString() !== user._id.toString()) {
       return errorResponse(res, 'Not authorized', 403);
+    }
+    if (req.user.role === 'teacher') {
+      const teacherBatchIds = await getTeacherBatchIds(req.user._id);
+      const enrolledInTeacherBatch = await Enrollment.findOne({
+        student: user._id,
+        batch: { $in: teacherBatchIds },
+        status: 'active',
+      });
+      if (!enrolledInTeacherBatch) {
+        return errorResponse(res, 'Not authorized', 403);
+      }
     }
 
     const attempts = await TestAttempt.find({ student: user._id })

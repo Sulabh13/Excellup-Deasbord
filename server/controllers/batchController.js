@@ -1,9 +1,52 @@
+const mongoose = require('mongoose');
 const Batch = require('../models/Batch');
+const Course = require('../models/Course');
 const Enrollment = require('../models/Enrollment');
 const User = require('../models/User');
 const StudentProfile = require('../models/StudentProfile');
 const TeacherProfile = require('../models/TeacherProfile');
+const {
+  escapeRegex,
+  isTeacherAssignedToBatch,
+  isStudentEnrolledInBatch,
+  getStudentBatchIds,
+} = require('../utils/security');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
+
+const MONTHS_SHORT = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+const generateBatchCode = async (courseDoc, startDate) => {
+  const coursePrefix = String(courseDoc?.code || courseDoc?.name || 'BATCH')
+    .split('-')[0]
+    .replace(/[^A-Za-z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 8) || 'BATCH';
+  const refDate = startDate ? new Date(startDate) : new Date();
+  const validDate = Number.isNaN(refDate.getTime()) ? new Date() : refDate;
+  const mon = MONTHS_SHORT[validDate.getMonth()];
+  const year = validDate.getFullYear();
+  const baseCode = `${coursePrefix}-${mon}-${year}`;
+
+  const existing = await Batch.find({ batchCode: { $regex: `^${escapeRegex(baseCode)}` } }).select('batchCode');
+  if (existing.length === 0) return baseCode;
+  const existingSet = new Set(existing.map((b) => b.batchCode));
+  if (!existingSet.has(baseCode)) return baseCode;
+
+  let seq = 2;
+  while (existingSet.has(`${baseCode}-${seq}`)) seq++;
+  return `${baseCode}-${seq}`;
+};
+
+const composeScheduleString = ({ schedule, scheduleDays, startTimeSlot, endTimeSlot }) => {
+  if (Array.isArray(scheduleDays) && scheduleDays.length > 0) {
+    const daysLabel = scheduleDays.join(', ');
+    if (startTimeSlot && endTimeSlot) {
+      return `${daysLabel} • ${startTimeSlot} - ${endTimeSlot}`;
+    }
+    return daysLabel;
+  }
+  return schedule || null;
+};
 
 // @desc    Create a batch
 // @route   POST /api/batches
@@ -12,37 +55,49 @@ exports.createBatch = async (req, res, next) => {
   try {
     const {
       name, batchCode, course, courseId, subject, subjectId,
-      teacher, teacherId, schedule, startDate, endDate, maxStudents, description
+      teacher, teacherId, schedule, scheduleDays, startTimeSlot, endTimeSlot,
+      startDate, endDate, maxStudents, description,
     } = req.body;
 
     const targetCourse = course || courseId;
     const targetSubject = subject || subjectId || null;
     const targetTeacher = teacher || teacherId || null;
 
-    if (!name || !batchCode || !targetCourse) {
-      return errorResponse(res, 'Name, batchCode and course are required', 400);
+    if (!name || !targetCourse) {
+      return errorResponse(res, 'Name and course are required', 400);
     }
 
-    const existing = await Batch.findOne({ batchCode: batchCode.toUpperCase() });
-    if (existing) return errorResponse(res, `Batch code '${batchCode}' already exists`, 400);
+    const courseDoc = await Course.findById(targetCourse).select('name code');
+    if (!courseDoc) return errorResponse(res, 'Course not found', 404);
+
+    const finalCode = batchCode && String(batchCode).trim()
+      ? String(batchCode).trim().toUpperCase()
+      : await generateBatchCode(courseDoc, startDate);
+
+    const existing = await Batch.findOne({ batchCode: finalCode });
+    if (existing) return errorResponse(res, `Batch code '${finalCode}' already exists`, 400);
+
+    const finalSchedule = composeScheduleString({ schedule, scheduleDays, startTimeSlot, endTimeSlot });
 
     const batch = await Batch.create({
       name,
-      batchCode: batchCode.toUpperCase(),
+      batchCode: finalCode,
       course: targetCourse,
       subject: targetSubject,
       teacher: targetTeacher,
-      schedule: schedule || null,
+      schedule: finalSchedule,
+      scheduleDays: Array.isArray(scheduleDays) ? scheduleDays : [],
+      startTimeSlot: startTimeSlot || null,
+      endTimeSlot: endTimeSlot || null,
       startDate: startDate || null,
       endDate: endDate || null,
       maxStudents: maxStudents || 50,
       description: description || null,
     });
 
-    // Update teacher profile's assignedBatches
-    if (teacher) {
+    if (targetTeacher) {
       await TeacherProfile.findOneAndUpdate(
-        { user: teacher },
+        { user: targetTeacher },
         { $addToSet: { assignedBatches: batch._id } }
       );
     }
@@ -53,7 +108,7 @@ exports.createBatch = async (req, res, next) => {
   }
 };
 
-// @desc    Get all batches
+// @desc    Get all batches (with enrolledCount)
 // @route   GET /api/batches
 // @access  Private
 exports.getAllBatches = async (req, res, next) => {
@@ -61,22 +116,38 @@ exports.getAllBatches = async (req, res, next) => {
     const { course, isActive, search } = req.query;
     const filter = {};
 
-    // Teachers can only see their batches
     if (req.user.role === 'teacher') {
       filter.teacher = req.user._id;
+    } else if (req.user.role === 'student') {
+      const batchIds = await getStudentBatchIds(req.user._id);
+      filter._id = { $in: batchIds };
     }
 
     if (course) filter.course = course;
     if (isActive !== undefined) filter.isActive = isActive === 'true';
-    if (search) filter.name = { $regex: search, $options: 'i' };
+    if (search && String(search).trim()) {
+      filter.name = { $regex: escapeRegex(String(search).trim()), $options: 'i' };
+    }
 
-    const batches = await Batch.find(filter)
-      .populate('course', 'name code')
-      .populate('subject', 'name code')
-      .populate('teacher', 'name email')
-      .sort({ createdAt: -1 });
+    const [batches, enrollmentAgg] = await Promise.all([
+      Batch.find(filter)
+        .populate('course', 'name code duration')
+        .populate('subject', 'name code')
+        .populate('teacher', 'name email')
+        .sort({ createdAt: -1 }),
+      Enrollment.aggregate([
+        { $match: { status: 'active' } },
+        { $group: { _id: '$batch', count: { $sum: 1 } } },
+      ]),
+    ]);
 
-    return successResponse(res, batches);
+    const countMap = new Map(enrollmentAgg.map((e) => [e._id?.toString(), e.count]));
+    const enriched = batches.map((b) => ({
+      ...b.toObject(),
+      enrolledCount: countMap.get(b._id.toString()) || 0,
+    }));
+
+    return successResponse(res, enriched);
   } catch (err) {
     next(err);
   }
@@ -94,13 +165,15 @@ exports.getBatchById = async (req, res, next) => {
 
     if (!batch) return errorResponse(res, 'Batch not found', 404);
 
-    // Teachers can only view their own batches
-    if (
-      req.user.role === 'teacher' &&
-      batch.teacher &&
-      batch.teacher._id.toString() !== req.user._id.toString()
-    ) {
-      return errorResponse(res, 'Not authorized to view this batch', 403);
+    if (req.user.role === 'teacher') {
+      if (!batch.teacher || batch.teacher._id.toString() !== req.user._id.toString()) {
+        return errorResponse(res, 'Not authorized to view this batch', 403);
+      }
+    } else if (req.user.role === 'student') {
+      const enrolled = await isStudentEnrolledInBatch(req.user._id, batch._id);
+      if (!enrolled) {
+        return errorResponse(res, 'Not authorized to view this batch', 403);
+      }
     }
 
     const enrolledCount = await Enrollment.countDocuments({ batch: batch._id, status: 'active' });
@@ -117,23 +190,34 @@ exports.updateBatch = async (req, res, next) => {
   try {
     const {
       name, batchCode, course, courseId, subject, subjectId,
-      teacher, teacherId, schedule, startDate, endDate, maxStudents, isActive, description
+      teacher, teacherId, schedule, scheduleDays, startTimeSlot, endTimeSlot,
+      startDate, endDate, maxStudents, isActive, description,
     } = req.body;
     const updates = {};
     if (name !== undefined) updates.name = name;
-    if (batchCode !== undefined) updates.batchCode = batchCode.toUpperCase();
+    if (batchCode !== undefined) updates.batchCode = String(batchCode).trim().toUpperCase();
     if (course !== undefined) updates.course = course;
     else if (courseId !== undefined) updates.course = courseId;
-    if (subject !== undefined) updates.subject = subject;
-    else if (subjectId !== undefined) updates.subject = subjectId;
-    if (teacher !== undefined) updates.teacher = teacher;
-    else if (teacherId !== undefined) updates.teacher = teacherId;
-    if (schedule !== undefined) updates.schedule = schedule;
+    if (subject !== undefined) updates.subject = subject || null;
+    else if (subjectId !== undefined) updates.subject = subjectId || null;
+    if (teacher !== undefined) updates.teacher = teacher || null;
+    else if (teacherId !== undefined) updates.teacher = teacherId || null;
+
+    if (scheduleDays !== undefined) updates.scheduleDays = Array.isArray(scheduleDays) ? scheduleDays : [];
+    if (startTimeSlot !== undefined) updates.startTimeSlot = startTimeSlot;
+    if (endTimeSlot !== undefined) updates.endTimeSlot = endTimeSlot;
+    if (schedule !== undefined || scheduleDays !== undefined || startTimeSlot !== undefined || endTimeSlot !== undefined) {
+      updates.schedule = composeScheduleString({ schedule, scheduleDays, startTimeSlot, endTimeSlot });
+    }
     if (startDate !== undefined) updates.startDate = startDate;
     if (endDate !== undefined) updates.endDate = endDate;
     if (maxStudents !== undefined) updates.maxStudents = maxStudents;
     if (isActive !== undefined) updates.isActive = isActive;
     if (description !== undefined) updates.description = description;
+
+    const existingBatch = await Batch.findById(req.params.id);
+    if (!existingBatch) return errorResponse(res, 'Batch not found', 404);
+    const previousTeacherId = existingBatch.teacher ? existingBatch.teacher.toString() : null;
 
     const batch = await Batch.findByIdAndUpdate(req.params.id, updates, {
       new: true,
@@ -143,12 +227,19 @@ exports.updateBatch = async (req, res, next) => {
       .populate('subject', 'name code')
       .populate('teacher', 'name email');
 
-    if (!batch) return errorResponse(res, 'Batch not found', 404);
+    const newTeacherId = updates.teacher !== undefined
+      ? (updates.teacher ? updates.teacher.toString() : null)
+      : previousTeacherId;
 
-    // If teacher changed, update teacher profiles
-    if (teacher) {
+    if (previousTeacherId && previousTeacherId !== newTeacherId) {
       await TeacherProfile.findOneAndUpdate(
-        { user: teacher },
+        { user: previousTeacherId },
+        { $pull: { assignedBatches: batch._id } }
+      );
+    }
+    if (newTeacherId) {
+      await TeacherProfile.findOneAndUpdate(
+        { user: newTeacherId },
         { $addToSet: { assignedBatches: batch._id } }
       );
     }
@@ -166,6 +257,7 @@ exports.deleteBatch = async (req, res, next) => {
   try {
     const batch = await Batch.findByIdAndDelete(req.params.id);
     if (!batch) return errorResponse(res, 'Batch not found', 404);
+    await TeacherProfile.updateMany({ assignedBatches: batch._id }, { $pull: { assignedBatches: batch._id } });
     return successResponse(res, null, 'Batch deleted successfully');
   } catch (err) {
     next(err);
@@ -174,9 +266,17 @@ exports.deleteBatch = async (req, res, next) => {
 
 // @desc    Get students enrolled in a batch
 // @route   GET /api/batches/:id/students
-// @access  Private (admin, teacher)
+// @access  Private (admin, teacher, enrolled student)
 exports.getBatchStudents = async (req, res, next) => {
   try {
+    if (req.user.role === 'teacher') {
+      const assigned = await isTeacherAssignedToBatch(req.user._id, req.params.id);
+      if (!assigned) return errorResponse(res, 'Not authorized to view students of this batch', 403);
+    } else if (req.user.role === 'student') {
+      const enrolled = await isStudentEnrolledInBatch(req.user._id, req.params.id);
+      if (!enrolled) return errorResponse(res, 'Not authorized to view students of this batch', 403);
+    }
+
     const { status = 'active' } = req.query;
     const enrollments = await Enrollment.find({ batch: req.params.id, status })
       .populate({
@@ -235,7 +335,6 @@ exports.enrollStudentToBatch = async (req, res, next) => {
       await Enrollment.create({ student: actualStudentId, batch: batch._id });
     }
 
-    // Update student profile batch
     await StudentProfile.findOneAndUpdate({ user: actualStudentId }, { batch: batch._id });
 
     return successResponse(res, null, 'Student enrolled successfully');
@@ -245,12 +344,11 @@ exports.enrollStudentToBatch = async (req, res, next) => {
 };
 
 // @desc    Remove student from batch
-// @route   DELETE /api/batches/:id/enroll/:studentId
+// @route   DELETE /api/batches/:id/students/:studentId
 // @access  Private (admin)
 exports.removeStudentFromBatch = async (req, res, next) => {
   try {
-    let studentId = req.params.studentId;
-    const idStr = String(studentId).trim();
+    const idStr = String(req.params.studentId).trim();
     let actualStudentId = idStr;
 
     if (mongoose.Types.ObjectId.isValid(idStr)) {
@@ -276,3 +374,5 @@ exports.removeStudentFromBatch = async (req, res, next) => {
     next(err);
   }
 };
+
+module.exports._internals = { generateBatchCode, composeScheduleString };

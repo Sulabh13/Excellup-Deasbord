@@ -4,12 +4,12 @@ const CourseModule = require('../models/CourseModule');
 const VideoLecture = require('../models/VideoLecture');
 const LectureProgress = require('../models/LectureProgress');
 const Assignment = require('../models/Assignment');
-const User = require('../models/User');
+const { escapeRegex, getStudentBatchIds, hasCourseAccess } = require('../utils/security');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
 
 // @desc    Get all online courses (filters: search, category, level, status)
 // @route   GET /api/lms/courses
-// @access  Public or Protected
+// @access  Protected
 exports.getAllCourses = async (req, res, next) => {
   try {
     const { search, category, level, status, teacher, page = 1, limit = 20 } = req.query;
@@ -18,9 +18,10 @@ exports.getAllCourses = async (req, res, next) => {
     if (req.user?.role === 'student') {
       filter.status = 'published';
     } else if (req.user?.role === 'teacher') {
-      // Teachers see courses assigned to them, or published ones
       if (teacher === 'me') {
         filter.teacher = req.user._id;
+      } else if (status) {
+        filter.status = status;
       }
     } else if (status) {
       filter.status = status;
@@ -31,45 +32,51 @@ exports.getAllCourses = async (req, res, next) => {
     if (teacher && teacher !== 'me') filter.teacher = teacher;
 
     if (search && search.trim()) {
-      filter.title = { $regex: search.trim(), $options: 'i' };
+      filter.title = { $regex: escapeRegex(search.trim()), $options: 'i' };
     }
 
-    const skip = (parseInt(page, 10) - 1) * parseInt(limit, 10);
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+    const skip = (pageNum - 1) * limitNum;
     const total = await OnlineCourse.countDocuments(filter);
 
     const courses = await OnlineCourse.find(filter)
       .populate('teacher', 'name email avatar')
       .populate('category', 'name icon')
       .populate('assignedBatches', 'name batchCode')
+      .select(req.user?.role === 'student' ? '-enrolledStudents' : undefined)
       .sort({ createdAt: -1 })
       .skip(skip)
-      .limit(parseInt(limit, 10));
+      .limit(limitNum);
 
     return successResponse(res, {
       courses,
-      pagination: { total, page: parseInt(page, 10), limit: parseInt(limit, 10), pages: Math.ceil(total / limit) || 1 },
+      pagination: { total, page: pageNum, limit: limitNum, pages: Math.ceil(total / limitNum) || 1 },
     });
   } catch (err) {
     next(err);
   }
 };
 
-// @desc    Get enrolled courses for logged in student
+// @desc    Get enrolled courses for logged in student (direct OR via assignedBatches)
 // @route   GET /api/lms/courses/my-learning
 // @access  Private (student)
 exports.getMyLearning = async (req, res, next) => {
   try {
     const studentId = req.user._id;
+    const studentBatchIds = await getStudentBatchIds(studentId);
 
-    // Find all courses where student is in enrolledStudents OR assignedBatches matches student batch
     const courses = await OnlineCourse.find({
       status: 'published',
-      enrolledStudents: studentId,
+      $or: [
+        { enrolledStudents: studentId },
+        ...(studentBatchIds.length > 0 ? [{ assignedBatches: { $in: studentBatchIds } }] : []),
+      ],
     })
       .populate('teacher', 'name email avatar')
-      .populate('category', 'name icon');
+      .populate('category', 'name icon')
+      .select('-enrolledStudents');
 
-    // For each course, calculate student's completion progress
     const enriched = await Promise.all(
       courses.map(async (course) => {
         const totalLectures = await VideoLecture.countDocuments({ course: course._id, isPublished: true });
@@ -81,7 +88,6 @@ exports.getMyLearning = async (req, res, next) => {
 
         const progressPercent = totalLectures > 0 ? Math.round((completedLectures / totalLectures) * 100) : 0;
 
-        // Find last watched lecture
         const lastProgress = await LectureProgress.findOne({ student: studentId, course: course._id })
           .sort({ updatedAt: -1 })
           .populate('lecture', 'title duration videoUrl thumbnail');
@@ -107,38 +113,54 @@ exports.getMyLearning = async (req, res, next) => {
 // @access  Protected
 exports.getCourseById = async (req, res, next) => {
   try {
-    const course = await OnlineCourse.findById(req.params.id)
+    const courseQuery = OnlineCourse.findById(req.params.id)
       .populate('teacher', 'name email avatar')
       .populate('category', 'name icon')
-      .populate('assignedBatches', 'name batchCode')
-      .populate('enrolledStudents', 'name email studentId');
+      .populate('assignedBatches', 'name batchCode');
 
+    if (req.user.role !== 'student') {
+      courseQuery.populate('enrolledStudents', 'name email studentId');
+    }
+
+    const course = await courseQuery;
     if (!course) return errorResponse(res, 'Course not found', 404);
 
+    if (req.user.role === 'teacher' && course.teacher?._id?.toString() !== req.user._id.toString()) {
+      return errorResponse(res, 'Not authorized to manage this course', 403);
+    }
+
+    const isEnrolled = await hasCourseAccess(req.user, course);
+    if (req.user.role === 'student' && course.status !== 'published') {
+      return errorResponse(res, 'Course is not available', 403);
+    }
+
     const modules = await CourseModule.find({ course: course._id }).sort({ order: 1 });
-    const lectures = await VideoLecture.find({ course: course._id }).sort({ order: 1 });
-    const assignments = await Assignment.find({ course: course._id, isActive: true }).sort({ deadline: 1 });
+    // Only return full lecture URLs if user has access to the course
+    const lectures = isEnrolled
+      ? await VideoLecture.find({ course: course._id }).sort({ order: 1 })
+      : await VideoLecture.find({ course: course._id }).select('title duration module order isPublished').sort({ order: 1 });
+    const assignments = isEnrolled
+      ? await Assignment.find({ course: course._id, isActive: true }).sort({ deadline: 1 })
+      : [];
 
-    let isEnrolled = false;
     let completedLectureIds = [];
+    if (req.user.role === 'student' && isEnrolled) {
+      const progresses = await LectureProgress.find({
+        student: req.user._id,
+        course: course._id,
+        isCompleted: true,
+      }).select('lecture');
+      completedLectureIds = progresses.map((p) => p.lecture.toString());
+    }
 
-    if (req.user) {
-      if (req.user.role === 'admin' || req.user._id.toString() === course.teacher?._id?.toString()) {
-        isEnrolled = true;
-      } else {
-        isEnrolled = course.enrolledStudents.some((s) => (s._id || s).toString() === req.user._id.toString());
-        // Also fetch lecture progress for student
-        const progresses = await LectureProgress.find({
-          student: req.user._id,
-          course: course._id,
-          isCompleted: true,
-        }).select('lecture');
-        completedLectureIds = progresses.map((p) => p.lecture.toString());
-      }
+    const safeCourse = course.toObject();
+    if (req.user.role === 'student') {
+      safeCourse.enrolledCount = safeCourse.enrolledStudents?.length || 0;
+      delete safeCourse.enrolledStudents;
     }
 
     return successResponse(res, {
-      course,
+      course: safeCourse,
       modules,
       lectures,
       assignments,
@@ -156,25 +178,15 @@ exports.getCourseById = async (req, res, next) => {
 exports.createCourse = async (req, res, next) => {
   try {
     const {
-      title,
-      description,
-      thumbnail,
-      category,
-      categoryName,
-      level,
-      duration,
-      price,
-      courseType,
-      status,
-      startDate,
-      endDate,
-      assignedBatches,
-      teacher,
+      title, description, thumbnail, category, categoryName,
+      level, duration, price, status, startDate, endDate,
+      assignedBatches, teacher,
     } = req.body;
 
     if (!title) return errorResponse(res, 'Course title is required', 400);
 
     const assignedTeacher = req.user.role === 'admin' && teacher ? teacher : req.user._id;
+    const numericPrice = price ? Math.max(0, Number(price)) : 0;
 
     const course = await OnlineCourse.create({
       title,
@@ -184,8 +196,8 @@ exports.createCourse = async (req, res, next) => {
       categoryName: categoryName || 'Programming',
       level: level || 'Beginner',
       duration: duration || '10 hours',
-      price: price ? Number(price) : 0,
-      courseType: price && Number(price) > 0 ? 'Paid' : 'Free',
+      price: numericPrice,
+      courseType: numericPrice > 0 ? 'Paid' : 'Free',
       status: status || 'published',
       startDate: startDate || null,
       endDate: endDate || null,
@@ -211,7 +223,27 @@ exports.updateCourse = async (req, res, next) => {
       return errorResponse(res, 'Not authorized to edit this course', 403);
     }
 
-    const updated = await OnlineCourse.findByIdAndUpdate(req.params.id, { $set: req.body }, { new: true, runValidators: true })
+    const allowedFields = [
+      'title', 'description', 'thumbnail', 'category', 'categoryName',
+      'level', 'duration', 'price', 'courseType', 'status',
+      'startDate', 'endDate', 'assignedBatches',
+    ];
+    if (req.user.role === 'admin') allowedFields.push('teacher');
+
+    const updates = {};
+    allowedFields.forEach((f) => {
+      if (req.body[f] !== undefined) updates[f] = req.body[f];
+    });
+    if (updates.price !== undefined) {
+      updates.price = Math.max(0, Number(updates.price));
+      updates.courseType = updates.price > 0 ? 'Paid' : 'Free';
+    }
+
+    const updated = await OnlineCourse.findByIdAndUpdate(
+      req.params.id,
+      { $set: updates },
+      { new: true, runValidators: true }
+    )
       .populate('teacher', 'name email')
       .populate('category', 'name icon');
 
@@ -243,13 +275,27 @@ exports.deleteCourse = async (req, res, next) => {
 
 // @desc    Enroll student to online course
 // @route   POST /api/lms/courses/:id/enroll
-// @access  Private (Admin, Teacher, Student self-enroll if free)
+// @access  Private (Admin, Teacher owns course, Student self-enroll ONLY if Free & published)
 exports.enrollStudent = async (req, res, next) => {
   try {
     const course = await OnlineCourse.findById(req.params.id);
     if (!course) return errorResponse(res, 'Course not found', 404);
 
-    const studentId = req.body.studentId || (req.user.role === 'student' ? req.user._id : null);
+    if (req.user.role === 'teacher' && course.teacher.toString() !== req.user._id.toString()) {
+      return errorResponse(res, 'Not authorized to enroll students into this course', 403);
+    }
+
+    let studentId = req.body.studentId;
+    if (req.user.role === 'student') {
+      if (course.status !== 'published') {
+        return errorResponse(res, 'Course is not published for enrollment', 400);
+      }
+      if (course.courseType === 'Paid' || (course.price && course.price > 0)) {
+        return errorResponse(res, 'Paid courses require admin enrollment after fee verification', 403);
+      }
+      studentId = req.user._id;
+    }
+
     if (!studentId) return errorResponse(res, 'Student ID is required', 400);
 
     await OnlineCourse.findByIdAndUpdate(course._id, {
@@ -262,26 +308,27 @@ exports.enrollStudent = async (req, res, next) => {
   }
 };
 
-// @desc    LMS Dashboard Statistics (Admin)
+// @desc    LMS Dashboard Statistics (Admin / Teacher)
 // @route   GET /api/lms/dashboard/stats
 // @access  Private (Admin, Teacher)
 exports.getLmsStats = async (req, res, next) => {
   try {
-    const totalCourses = await OnlineCourse.countDocuments();
-    const activeCourses = await OnlineCourse.countDocuments({ status: 'published' });
-    const totalLectures = await VideoLecture.countDocuments();
-    const totalAssignments = await Assignment.countDocuments();
+    const courseFilter = req.user.role === 'teacher' ? { teacher: req.user._id } : {};
+    const courses = await OnlineCourse.find(courseFilter).select('_id status enrolledStudents');
+    const courseIds = courses.map((c) => c._id);
 
-    // Sum unique enrolled students across all courses
-    const courses = await OnlineCourse.find().select('enrolledStudents');
+    const totalCourses = courses.length;
+    const activeCourses = courses.filter((c) => c.status === 'published').length;
+    const totalLectures = await VideoLecture.countDocuments({ course: { $in: courseIds } });
+    const totalAssignments = await Assignment.countDocuments({ course: { $in: courseIds } });
+
     const studentSet = new Set();
     courses.forEach((c) => {
       c.enrolledStudents.forEach((s) => studentSet.add(s.toString()));
     });
     const totalEnrolledStudents = studentSet.size;
 
-    // Average course completion
-    const allProgress = await LectureProgress.find();
+    const allProgress = await LectureProgress.find({ course: { $in: courseIds } });
     const totalCompleted = allProgress.filter((p) => p.isCompleted).length;
     const avgCompletion = allProgress.length > 0 ? Math.round((totalCompleted / allProgress.length) * 100) : 0;
 
@@ -304,6 +351,12 @@ exports.createModule = async (req, res, next) => {
     const { courseId, title, description, order } = req.body;
     if (!courseId || !title) return errorResponse(res, 'courseId and title are required', 400);
 
+    const course = await OnlineCourse.findById(courseId);
+    if (!course) return errorResponse(res, 'Course not found', 404);
+    if (req.user.role === 'teacher' && course.teacher.toString() !== req.user._id.toString()) {
+      return errorResponse(res, 'Not authorized to add modules to this course', 403);
+    }
+
     const moduleDoc = await CourseModule.create({
       course: courseId,
       title,
@@ -318,6 +371,14 @@ exports.createModule = async (req, res, next) => {
 
 exports.deleteModule = async (req, res, next) => {
   try {
+    const moduleDoc = await CourseModule.findById(req.params.id);
+    if (!moduleDoc) return errorResponse(res, 'Module not found', 404);
+
+    const course = await OnlineCourse.findById(moduleDoc.course);
+    if (course && req.user.role === 'teacher' && course.teacher.toString() !== req.user._id.toString()) {
+      return errorResponse(res, 'Not authorized to delete this module', 403);
+    }
+
     await CourseModule.findByIdAndDelete(req.params.id);
     await VideoLecture.updateMany({ module: req.params.id }, { $set: { module: null } });
     return successResponse(res, null, 'Module deleted successfully');

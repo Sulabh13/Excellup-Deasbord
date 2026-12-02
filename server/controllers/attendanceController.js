@@ -1,6 +1,8 @@
 const Attendance = require('../models/Attendance');
 const Enrollment = require('../models/Enrollment');
 const User = require('../models/User');
+const { isTeacherAssignedToBatch, getTeacherBatchIds } = require('../utils/security');
+const { notifyUsers } = require('../utils/notify');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
 
 // @desc    Mark attendance for a batch on a date
@@ -15,10 +17,18 @@ exports.markAttendance = async (req, res, next) => {
       return errorResponse(res, 'batchId, date, and records array are required', 400);
     }
 
+    if (req.user.role === 'teacher') {
+      const assigned = await isTeacherAssignedToBatch(req.user._id, batchId);
+      if (!assigned) {
+        return errorResponse(res, 'Not authorized to mark attendance for this batch', 403);
+      }
+    }
+
     const attendanceDate = new Date(date);
     attendanceDate.setUTCHours(0, 0, 0, 0);
 
     const results = { created: 0, updated: 0, errors: [] };
+    const absentStudentIds = [];
 
     for (const record of records) {
       const { studentId, status, remark } = record;
@@ -55,9 +65,19 @@ exports.markAttendance = async (req, res, next) => {
           });
           results.created++;
         }
+        if (status === 'absent') absentStudentIds.push(studentId);
       } catch (e) {
         results.errors.push({ studentId, reason: e.message });
       }
+    }
+
+    if (absentStudentIds.length > 0) {
+      notifyUsers(absentStudentIds, {
+        title: 'Attendance Alert',
+        message: `You were marked absent on ${attendanceDate.toISOString().slice(0, 10)}.`,
+        type: 'attendance',
+        link: '/student/attendance',
+      });
     }
 
     return successResponse(res, results, 'Attendance marked successfully');
@@ -76,6 +96,13 @@ exports.getAttendanceByBatchDate = async (req, res, next) => {
 
     if (!batchId) {
       return errorResponse(res, 'batchId is required', 400);
+    }
+
+    if (req.user.role === 'teacher') {
+      const assigned = await isTeacherAssignedToBatch(req.user._id, batchId);
+      if (!assigned) {
+        return errorResponse(res, 'Not authorized to view attendance for this batch', 403);
+      }
     }
 
     const attendanceDate = new Date(date);
@@ -113,13 +140,22 @@ exports.updateAttendance = async (req, res, next) => {
       return errorResponse(res, "Invalid status. Use 'present', 'absent', or 'late'", 400);
     }
 
+    const existing = await Attendance.findById(req.params.id);
+    if (!existing) return errorResponse(res, 'Attendance record not found', 404);
+
+    if (req.user.role === 'teacher') {
+      const assigned = await isTeacherAssignedToBatch(req.user._id, existing.batch);
+      if (!assigned) {
+        return errorResponse(res, 'Not authorized to update attendance for this batch', 403);
+      }
+    }
+
     const record = await Attendance.findByIdAndUpdate(
       req.params.id,
       { status, remark: remark || null, markedBy: req.user._id },
       { new: true, runValidators: true }
     ).populate('student', 'name email studentId');
 
-    if (!record) return errorResponse(res, 'Attendance record not found', 404);
     return successResponse(res, record, 'Attendance updated successfully');
   } catch (err) {
     next(err);
@@ -187,7 +223,19 @@ exports.getAttendanceReport = async (req, res, next) => {
     const { batchId, studentId, startDate, endDate } = req.query;
 
     const filter = {};
-    if (batchId) filter.batch = batchId;
+    if (req.user.role === 'teacher') {
+      const teacherBatchIds = await getTeacherBatchIds(req.user._id);
+      if (batchId) {
+        if (!teacherBatchIds.some((id) => id.toString() === String(batchId))) {
+          return errorResponse(res, 'Not authorized to view report for this batch', 403);
+        }
+        filter.batch = batchId;
+      } else {
+        filter.batch = { $in: teacherBatchIds };
+      }
+    } else if (batchId) {
+      filter.batch = batchId;
+    }
     if (studentId) filter.student = studentId;
     if (startDate || endDate) {
       filter.date = {};
@@ -203,6 +251,7 @@ exports.getAttendanceReport = async (req, res, next) => {
     // Aggregate per student
     const reportMap = {};
     for (const r of records) {
+      if (!r.student) continue;
       const sid = r.student._id.toString();
       if (!reportMap[sid]) {
         reportMap[sid] = {
@@ -238,7 +287,19 @@ exports.exportAttendanceCSV = async (req, res, next) => {
     const { batchId, startDate, endDate } = req.query;
 
     const filter = {};
-    if (batchId) filter.batch = batchId;
+    if (req.user.role === 'teacher') {
+      const teacherBatchIds = await getTeacherBatchIds(req.user._id);
+      if (batchId) {
+        if (!teacherBatchIds.some((id) => id.toString() === String(batchId))) {
+          return errorResponse(res, 'Not authorized to export attendance for this batch', 403);
+        }
+        filter.batch = batchId;
+      } else {
+        filter.batch = { $in: teacherBatchIds };
+      }
+    } else if (batchId) {
+      filter.batch = batchId;
+    }
     if (startDate || endDate) {
       filter.date = {};
       if (startDate) filter.date.$gte = new Date(startDate);
@@ -254,9 +315,9 @@ exports.exportAttendanceCSV = async (req, res, next) => {
     // Build CSV
     const headers = ['Student Name', 'Student ID', 'Email', 'Batch', 'Date', 'Status', 'Marked By', 'Remark'];
     const rows = records.map((r) => [
-      r.student.name,
-      r.student.studentId || '',
-      r.student.email,
+      r.student?.name || 'Unknown',
+      r.student?.studentId || '',
+      r.student?.email || '',
       r.batch ? r.batch.batchCode : '',
       new Date(r.date).toISOString().split('T')[0],
       r.status,

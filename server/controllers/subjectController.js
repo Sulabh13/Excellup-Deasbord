@@ -1,4 +1,5 @@
 const Subject = require('../models/Subject');
+const { escapeRegex } = require('../utils/security');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
 
 // @desc    Create a subject
@@ -30,7 +31,9 @@ exports.getAllSubjects = async (req, res, next) => {
     const filter = {};
     if (course) filter.course = course;
     if (isActive !== undefined) filter.isActive = isActive === 'true';
-    if (search) filter.name = { $regex: search, $options: 'i' };
+    if (search && String(search).trim()) {
+      filter.name = { $regex: escapeRegex(String(search).trim()), $options: 'i' };
+    }
 
     const subjects = await Subject.find(filter)
       .populate('course', 'name code')

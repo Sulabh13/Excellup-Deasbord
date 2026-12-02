@@ -137,6 +137,7 @@ function App() {
                 <Route path="tests" element={<TestsPage />} />
                 <Route path="tests/create" element={<AdminCreateTestPage />} />
                 <Route path="tests/:testId/questions" element={<QuestionsPage />} />
+                <Route path="results" element={<ReportsPage defaultTab="results" />} />
                 <Route path="announcements" element={<AnnouncementsPage />} />
                 <Route path="reports" element={<ReportsPage />} />
                 <Route path="settings" element={<SettingsPage />} />

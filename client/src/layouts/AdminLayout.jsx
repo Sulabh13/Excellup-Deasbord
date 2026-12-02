@@ -31,6 +31,7 @@ const navSections = [
       { label: 'Attendance', path: '/admin/attendance', icon: ClipboardList },
       { label: 'Study Materials', path: '/admin/materials', icon: FileText },
       { label: 'MCQ Tests', path: '/admin/tests', icon: TestTube2 },
+      { label: 'Test Results', path: '/admin/results', icon: BarChart2 },
     ],
   },
   {

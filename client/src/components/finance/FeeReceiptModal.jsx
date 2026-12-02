@@ -1,6 +1,6 @@
 import { useRef } from 'react'
 import Modal from '../ui/Modal'
-import { Printer, Download, CheckCircle, GraduationCap } from 'lucide-react'
+import { Printer, Download, CheckCircle } from 'lucide-react'
 
 export default function FeeReceiptModal({ isOpen, onClose, payment }) {
   const receiptRef = useRef()
@@ -32,9 +32,11 @@ export default function FeeReceiptModal({ isOpen, onClose, payment }) {
           {/* Header */}
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between border-b-2 border-gray-100 pb-5 gap-4">
             <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-xl bg-primary-600 flex items-center justify-center text-white flex-shrink-0">
-                <GraduationCap className="w-7 h-7" />
-              </div>
+              <img
+                src="/excellup.svg"
+                alt="Excellup"
+                className="w-12 h-12 object-contain flex-shrink-0"
+              />
               <div>
                 <h2 className="text-xl sm:text-2xl font-black text-gray-900 tracking-tight leading-tight">
                   EXCELLUP CODING CLASSES

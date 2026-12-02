@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { attemptService } from '../../services'
 import { useParams, useNavigate } from 'react-router-dom'
-import { CheckCircle, XCircle, MinusCircle, Award, ArrowLeft } from 'lucide-react'
+import { CheckCircle, XCircle, MinusCircle, Award, ArrowLeft, Clock } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 export default function TestResultPage() {
@@ -21,6 +21,50 @@ export default function TestResultPage() {
 
   if (loading) return <div className="flex justify-center py-20"><div className="w-10 h-10 border-4 border-primary-600 border-t-transparent rounded-full animate-spin" /></div>
   if (!result) return null
+
+  const isPublished = Boolean(result.test?.isResultPublished)
+
+  if (!isPublished) {
+    const answeredCount = (result.answers || []).filter(
+      (a) => a.selectedOption !== undefined && a.selectedOption !== null
+    ).length
+    return (
+      <div className="max-w-2xl mx-auto space-y-6 animate-fade-in">
+        <div className="rounded-2xl p-6 sm:p-8 text-white bg-gradient-to-r from-primary-600 to-indigo-700">
+          <div className="flex items-start gap-4">
+            <div className="w-12 h-12 rounded-2xl bg-white/15 flex items-center justify-center flex-shrink-0">
+              <Clock className="w-6 h-6 text-white" />
+            </div>
+            <div>
+              <span className="inline-block text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-white/20 mb-2">
+                Submitted Successfully
+              </span>
+              <h1 className="text-2xl font-bold">Result Pending Publication</h1>
+              <p className="text-white/85 mt-1">{result.test?.title || 'Online Assessment'}</p>
+              <p className="text-white/75 text-sm mt-2">
+                Submitted: {result.submitTime ? new Date(result.submitTime).toLocaleString('en-IN') : '—'}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="card text-center py-8 space-y-3">
+          <Award className="w-12 h-12 mx-auto text-primary-500 opacity-75" />
+          <h2 className="text-lg font-bold text-gray-900">Your responses have been recorded</h2>
+          <p className="text-sm text-gray-600 max-w-md mx-auto">
+            Marks, percentage, pass/fail status, and question-by-question answer review will be revealed once your teacher or admin publishes the results.
+          </p>
+          <p className="text-xs font-semibold text-gray-500 pt-1">
+            Questions Answered: {answeredCount}
+          </p>
+        </div>
+
+        <button onClick={() => navigate('/student/tests')} className="btn-secondary flex items-center gap-2">
+          <ArrowLeft className="w-4 h-4" /> Back to Tests
+        </button>
+      </div>
+    )
+  }
 
   const pct = result.percentage || 0
   const passed = result.isPassed

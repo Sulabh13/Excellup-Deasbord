@@ -108,6 +108,7 @@ export default function OnlineTestsPage() {
           {currentList.map((item) => {
             if (activeTab === 'completed') {
               const a = item
+              const isPublished = Boolean(a.test?.isResultPublished)
               return (
                 <Card key={a._id} className="flex flex-col sm:flex-row sm:items-center gap-4">
                   <div className="w-11 h-11 bg-primary-50 rounded-xl flex items-center justify-center flex-shrink-0">
@@ -115,23 +116,33 @@ export default function OnlineTestsPage() {
                   </div>
                   <div className="flex-1 min-w-0">
                     <h3 className="font-semibold text-gray-900">{a.test?.title || 'Test'}</h3>
-                    <div className="flex flex-wrap gap-3 mt-1 text-xs text-gray-500 tabular-nums">
-                      <span className="inline-flex items-center gap-1">
-                        <Award className="w-3.5 h-3.5" aria-hidden="true" />
-                        {a.obtainedMarks}/{a.totalMarks} marks
-                      </span>
-                      <span>{a.percentage?.toFixed(1)}%</span>
-                    </div>
+                    {isPublished ? (
+                      <div className="flex flex-wrap gap-3 mt-1 text-xs text-gray-500 tabular-nums">
+                        <span className="inline-flex items-center gap-1">
+                          <Award className="w-3.5 h-3.5" aria-hidden="true" />
+                          {a.obtainedMarks}/{a.totalMarks} marks
+                        </span>
+                        <span>{a.percentage?.toFixed(1)}%</span>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-amber-700 font-medium mt-1">
+                        Submitted • Result will appear once published by teacher/admin
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-3 flex-shrink-0">
-                    <StatusBadge status={a.isPassed ? 'paid' : 'overdue'} label={a.isPassed ? 'Pass' : 'Fail'} />
+                    {isPublished ? (
+                      <StatusBadge status={a.isPassed ? 'paid' : 'overdue'} label={a.isPassed ? 'Pass' : 'Fail'} />
+                    ) : (
+                      <StatusBadge status="pending" label="Pending Publish" />
+                    )}
                     <Button
                       variant="secondary"
                       size="sm"
                       rightIcon={ChevronRight}
                       onClick={() => navigate(`/student/results/${a._id}`)}
                     >
-                      View Result
+                      {isPublished ? 'View Result' : 'View Status'}
                     </Button>
                   </div>
                 </Card>

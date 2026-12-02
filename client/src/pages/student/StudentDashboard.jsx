@@ -249,11 +249,8 @@ export default function StudentDashboard() {
               <p className="text-xs text-gray-500 mt-1 flex flex-wrap items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5 text-gray-400" aria-hidden="true" />
                 <span>Duration: <strong className="text-gray-700">{bp.duration || '6 Months'}</strong></span>
-                {bp.daysRemaining !== null && bp.daysRemaining !== undefined && (
-                  <span className="text-emerald-700 font-semibold">• {bp.daysRemaining} days left</span>
-                )}
+                {bp.courseName && <span>• {bp.courseName}</span>}
               </p>
-              {bp.schedule && <p className="text-xs text-gray-500 mt-1">{bp.schedule}</p>}
             </div>
           </div>
 
@@ -314,8 +311,20 @@ export default function StudentDashboard() {
         />
         <StatsCard
           title="Latest Test Score"
-          value={latestAttempt ? `${latestAttempt.percentage ?? 0}%` : '—'}
-          subtitle={latestAttempt?.test?.title || 'No attempts yet'}
+          value={
+            latestAttempt
+              ? latestAttempt.test?.isResultPublished
+                ? `${latestAttempt.percentage ?? 0}%`
+                : 'Pending'
+              : '—'
+          }
+          subtitle={
+            latestAttempt
+              ? latestAttempt.test?.isResultPublished
+                ? latestAttempt.test?.title
+                : `${latestAttempt.test?.title || 'Test'} (Awaiting publish)`
+              : 'No attempts yet'
+          }
           icon={Award}
           color="indigo"
           onClick={() =>
@@ -412,20 +421,37 @@ export default function StudentDashboard() {
         >
           {(data?.activeTests?.length || 0) + (data?.upcomingTests?.length || 0) > 0 ? (
             <div className="space-y-2.5">
-              {(data?.activeTests || []).slice(0, 3).map((t) => (
-                <div key={t._id} className="flex items-center justify-between gap-3 p-3 rounded-xl bg-primary-50/60 border border-primary-100">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <p className="text-sm font-semibold text-gray-900 truncate">{t.title}</p>
-                      <StatusBadge status="active" label="Live Now" />
+              {(data?.activeTests || []).slice(0, 3).map((t) => {
+                const alreadySubmitted =
+                  t.myAttemptStatus && t.myAttemptStatus !== 'in-progress'
+                return (
+                  <div key={t._id} className="flex items-center justify-between gap-3 p-3 rounded-xl bg-primary-50/60 border border-primary-100">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <p className="text-sm font-semibold text-gray-900 truncate">{t.title}</p>
+                        <StatusBadge
+                          status={alreadySubmitted ? 'pending' : 'active'}
+                          label={alreadySubmitted ? 'Submitted' : 'Live Now'}
+                        />
+                      </div>
+                      <p className="text-xs text-gray-500 mt-0.5">{t.duration} min • {t.subject?.name || 'Assessment'}</p>
                     </div>
-                    <p className="text-xs text-gray-500 mt-0.5">{t.duration} min • {t.subject?.name || 'Assessment'}</p>
+                    {alreadySubmitted && !t.allowMultipleAttempts ? (
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => navigate(`/student/results/${t.myAttemptId}`)}
+                      >
+                        Status
+                      </Button>
+                    ) : (
+                      <Button variant="primary" size="xs" onClick={() => navigate(`/student/tests/${t._id}/instructions`)}>
+                        {t.myAttemptStatus === 'in-progress' ? 'Resume' : 'Start'}
+                      </Button>
+                    )}
                   </div>
-                  <Button variant="primary" size="xs" onClick={() => navigate(`/student/tests/${t._id}/instructions`)}>
-                    Start
-                  </Button>
-                </div>
-              ))}
+                )
+              })}
               {(data?.upcomingTests || []).slice(0, 3).map((t) => (
                 <div key={t._id} className="flex items-center justify-between gap-3 p-3 rounded-xl bg-gray-50">
                   <div className="min-w-0">

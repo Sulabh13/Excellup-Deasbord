@@ -1,86 +1,91 @@
 import { useState } from 'react'
-import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
+import { useNavigate } from 'react-router-dom'
+import { AppShell } from '../components/ui'
+import DoubtModal from '../components/student/DoubtModal'
 import {
   LayoutDashboard, User, Layers, ClipboardList, FileText,
-  TestTube2, BarChart2, Megaphone, LogOut, Menu, X, Bell,
-  ChevronDown, GraduationCap, Video, CreditCard, PlayCircle
+  TestTube2, BarChart2, Megaphone, CreditCard, PlayCircle,
+  MessageCircleQuestion
 } from 'lucide-react'
 
-const navItems = [
-  { label: 'Dashboard', path: '/student', icon: LayoutDashboard, end: true },
-  { label: 'My Learning (LMS)', path: '/student/learning', icon: PlayCircle },
-  { label: 'Course Assignments', path: '/student/assignments', icon: FileText },
-  { label: 'My Fees & Receipts', path: '/student/fees', icon: CreditCard },
-  { label: 'My Profile', path: '/student/profile', icon: User },
-  { label: 'My Batch', path: '/student/batch', icon: Layers },
+const navSections = [
+  {
+    title: 'Home',
+    items: [
+      { label: 'Dashboard', path: '/student', icon: LayoutDashboard, end: true },
+    ],
+  },
+  {
+    title: 'Learning & Classroom',
+    items: [
+      { label: 'My Learning', path: '/student/learning', icon: PlayCircle },
+      { label: 'My Batch', path: '/student/batch', icon: Layers },
+      { label: 'Study Notes', path: '/student/notes', icon: FileText },
+      { label: 'Assignments', path: '/student/assignments', icon: FileText },
+    ],
+  },
+  {
+    title: 'Exams & Progress',
+    items: [
+      { label: 'Online Tests', path: '/student/tests', icon: TestTube2 },
+      { label: 'My Results', path: '/student/results', icon: BarChart2 },
+      { label: 'Attendance', path: '/student/attendance', icon: ClipboardList },
+    ],
+  },
+  {
+    title: 'Updates & Account',
+    items: [
+      { label: 'Announcements', path: '/student/announcements', icon: Megaphone },
+      { label: 'My Fees & Receipts', path: '/student/fees', icon: CreditCard },
+      { label: 'My Profile', path: '/student/profile', icon: User },
+    ],
+  },
+]
+
+const mobileBottomNav = [
+  { label: 'Home', path: '/student', icon: LayoutDashboard, end: true },
+  { label: 'Learning', path: '/student/learning', icon: PlayCircle },
+  { label: 'Tests', path: '/student/tests', icon: TestTube2 },
   { label: 'Attendance', path: '/student/attendance', icon: ClipboardList },
-  { label: 'Study Notes', path: '/student/notes', icon: FileText },
-  { label: 'Online Tests', path: '/student/tests', icon: TestTube2 },
-  { label: 'My Results', path: '/student/results/all', icon: BarChart2 },
-  { label: 'Announcements', path: '/student/announcements', icon: Megaphone },
+  { label: 'Fees', path: '/student/fees', icon: CreditCard },
 ]
 
 export default function StudentLayout() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
-  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [doubtOpen, setDoubtOpen] = useState(false)
 
-  const handleLogout = async () => { await logout(); navigate('/login') }
+  const handleLogout = async () => {
+    await logout()
+    navigate('/login')
+  }
 
   return (
-    <div className="flex h-screen bg-[#F8FAFC] overflow-hidden">
-      {sidebarOpen && <div className="fixed inset-0 z-20 bg-black/40 lg:hidden" onClick={() => setSidebarOpen(false)} />}
-      <aside className={`fixed lg:static inset-y-0 left-0 z-30 w-64 bg-white border-r border-gray-100 shadow-sm flex flex-col transition-transform duration-300 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}>
-        <div className="flex items-center gap-3 px-5 py-4 border-b border-gray-100">
-          <div className="w-9 h-9 bg-green-600 rounded-xl flex items-center justify-center flex-shrink-0"><GraduationCap className="w-5 h-5 text-white" /></div>
-          <div>
-            <p className="font-bold text-gray-900 text-sm">Excellup</p>
-            <p className="text-xs text-gray-400">Student Portal</p>
-          </div>
-          <button className="ml-auto lg:hidden" onClick={() => setSidebarOpen(false)}><X className="w-5 h-5 text-gray-400" /></button>
-        </div>
-        <div className="px-4 py-2">
-          <span className="text-xs font-semibold text-green-600 bg-green-50 px-2 py-1 rounded-md">Student Panel</span>
-        </div>
-        <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-0.5">
-          {navItems.map(item => (
-            <NavLink key={item.path} to={item.path} end={item.end} onClick={() => setSidebarOpen(false)}
-              className={({ isActive }) => `flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-all ${isActive ? 'bg-green-50 text-green-700 font-bold shadow-sm' : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'}`}>
-              <item.icon className="w-4 h-4 flex-shrink-0" />{item.label}
-            </NavLink>
-          ))}
-        </nav>
-        <div className="p-3 border-t border-gray-100">
-          <div className="flex items-center gap-3 px-2 py-2 rounded-lg bg-gray-50">
-            <div className="w-8 h-8 rounded-full bg-green-100 flex items-center justify-center text-green-700 font-semibold text-sm flex-shrink-0">{user?.name?.[0]?.toUpperCase() || 'S'}</div>
-            <div className="min-w-0">
-              <p className="text-xs font-semibold text-gray-900 truncate">{user?.name}</p>
-              <p className="text-xs text-gray-400 truncate">{user?.studentId || user?.email}</p>
-            </div>
-          </div>
-        </div>
-      </aside>
-
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <header className="h-16 bg-white border-b border-gray-100 flex items-center justify-between px-4 sm:px-6 z-10 flex-shrink-0">
-          <button className="lg:hidden p-2 text-gray-400 hover:text-gray-600" onClick={() => setSidebarOpen(true)}>
-            <Menu className="w-5 h-5" />
+    <>
+      <AppShell
+        portalTitle="Excellup"
+        portalSubtitle="Student Learning Portal"
+        roleLabel="Student Portal"
+        roleBadgeClass="bg-emerald-50 text-emerald-700 border border-emerald-200/80"
+        headerTitle="Student Learning Portal • Excellup Coding Classes"
+        navSections={navSections}
+        user={user}
+        onLogout={handleLogout}
+        profilePath="/student/profile"
+        mobileBottomNav={mobileBottomNav}
+        headerActions={
+          <button
+            type="button"
+            onClick={() => setDoubtOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold bg-primary-50 text-primary-700 hover:bg-primary-100 border border-primary-200 rounded-lg transition-colors"
+          >
+            <MessageCircleQuestion className="w-4 h-4" aria-hidden="true" />
+            <span className="hidden sm:inline">Ask Doubt</span>
           </button>
-          <div className="hidden sm:block">
-            <p className="text-sm font-semibold text-gray-800">Student Learning Portal • Excellup Coding Classes</p>
-          </div>
-          <div className="flex items-center gap-3 ml-auto">
-            <button onClick={handleLogout} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-lg transition-colors">
-              <LogOut className="w-4 h-4" /> Logout
-            </button>
-          </div>
-        </header>
-
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6">
-          <Outlet />
-        </main>
-      </div>
-    </div>
+        }
+      />
+      <DoubtModal isOpen={doubtOpen} onClose={() => setDoubtOpen(false)} />
+    </>
   )
 }

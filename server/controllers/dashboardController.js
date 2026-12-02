@@ -12,6 +12,7 @@ const StudyMaterial = require('../models/StudyMaterial');
 const OnlineCourse = require('../models/OnlineCourse');
 const VideoLecture = require('../models/VideoLecture');
 const LectureProgress = require('../models/LectureProgress');
+const { getStudentBatchIds } = require('../utils/security');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
 
 // ─── ADMIN DASHBOARD ────────────────────────────────────────────────
@@ -203,29 +204,67 @@ exports.getStudentDashboard = async (req, res) => {
       enrolledOnlineCount: enrolledOnline.length,
     };
 
-    // Upcoming & Active tests for student's batch (supports multi-batch tests)
-    const batchQuery = batchId ? { $or: [{ batch: batchId }, { batches: batchId }] } : null;
-    const upcomingTests = batchQuery ? await MCQTest.find({
-      ...batchQuery, startTime: { $gt: now }, status: { $ne: 'draft' },
-    }).populate('subject', 'name').sort('startTime').limit(5) : [];
+    // Upcoming & Active tests across ALL student batches (Enrollment + StudentProfile.batch)
+    const allStudentBatchIds = await getStudentBatchIds(req.user._id);
+    const batchQuery = allStudentBatchIds.length > 0
+      ? { $or: [{ batch: { $in: allStudentBatchIds } }, { batches: { $in: allStudentBatchIds } }] }
+      : null;
 
-    const activeTests = batchQuery ? await MCQTest.find({
-      ...batchQuery,
-      status: { $in: ['active', 'scheduled'] },
-      $and: [
-        { $or: [{ startTime: null }, { startTime: { $lte: now } }] },
-        { $or: [{ endTime: null }, { endTime: { $gte: now } }] },
-      ],
-    }).populate('subject', 'name') : [];
+    let upcomingTests = [];
+    let activeTests = [];
+    if (batchQuery) {
+      const candidateTests = await MCQTest.find({
+        ...batchQuery,
+        status: { $in: ['active', 'scheduled'] },
+      })
+        .populate('subject', 'name')
+        .sort('startTime');
+
+      const studentAttempts = await TestAttempt.find({
+        student: req.user._id,
+        test: { $in: candidateTests.map((t) => t._id) },
+      }).select('test status');
+      const attemptByTest = new Map(studentAttempts.map((a) => [a.test.toString(), a]));
+
+      candidateTests.forEach((t) => {
+        const start = t.startTime ? new Date(t.startTime) : null;
+        const end = t.endTime ? new Date(t.endTime) : null;
+        if (start && start > now) {
+          upcomingTests.push(t);
+        } else if ((!start || start <= now) && (!end || end >= now)) {
+          const obj = t.toObject();
+          const att = attemptByTest.get(t._id.toString());
+          obj.myAttemptStatus = att?.status || null;
+          obj.myAttemptId = att?._id || null;
+          activeTests.push(obj);
+        }
+      });
+      upcomingTests = upcomingTests.slice(0, 6);
+    }
 
     // Recent materials
-    const recentMaterials = batchId ? await StudyMaterial.find({ batch: batchId, isActive: true })
-      .populate('subject', 'name').sort('-createdAt').limit(6) : [];
+    const recentMaterials = allStudentBatchIds.length > 0
+      ? await StudyMaterial.find({ batch: { $in: allStudentBatchIds }, isActive: true })
+          .populate('subject', 'name').sort('-createdAt').limit(6)
+      : [];
 
-    // Latest result
-    const latestAttempt = await TestAttempt.findOne({
+    // Latest result (redact marks/percentage until teacher/admin publishes)
+    const latestAttemptDoc = await TestAttempt.findOne({
       student: req.user._id, status: { $in: ['submitted', 'auto-submitted'] },
-    }).populate('test', 'title totalMarks').sort('-submitTime');
+    }).populate('test', 'title totalMarks isResultPublished').sort('-submitTime');
+
+    let latestAttempt = null;
+    if (latestAttemptDoc) {
+      const obj = latestAttemptDoc.toObject();
+      if (!obj.test?.isResultPublished) {
+        obj.obtainedMarks = null;
+        obj.percentage = null;
+        obj.isPassed = null;
+        obj.totalMarks = null;
+        obj.answers = [];
+      }
+      latestAttempt = obj;
+    }
 
     // Announcements
     const announcements = await Announcement.find({

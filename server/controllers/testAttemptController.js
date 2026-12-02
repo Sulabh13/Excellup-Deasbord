@@ -2,8 +2,26 @@ const Enrollment = require('../models/Enrollment');
 const MCQTest = require('../models/MCQTest');
 const Question = require('../models/Question');
 const TestAttempt = require('../models/TestAttempt');
-const { isStudentEnrolledInBatch } = require('../utils/security');
+const { isStudentEnrolledInBatch, getStudentBatchIds } = require('../utils/security');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
+
+const sanitizeAttemptForStudent = (attemptDoc, isResultPublished = false) => {
+  const obj = typeof attemptDoc?.toObject === 'function' ? attemptDoc.toObject() : { ...attemptDoc };
+  if (isResultPublished) return obj;
+  return {
+    ...obj,
+    totalMarks: null,
+    obtainedMarks: null,
+    percentage: null,
+    isPassed: null,
+    answers: Array.isArray(obj.answers)
+      ? obj.answers.map((a) => ({
+          question: a.question,
+          selectedOption: a.selectedOption,
+        }))
+      : [],
+  };
+};
 
 const computeAttemptDeadlineMs = (attempt, test) => {
   const durationDeadline = new Date(attempt.startTime).getTime() + (test.duration || 30) * 60000;
@@ -79,7 +97,14 @@ const submitAttemptInternal = async (attempt, test, res, status = 'submitted') =
   attempt.isPassed = percentage >= (test.passingPercentage || 40);
 
   await attempt.save();
-  return res.status(200).json({ success: true, message: 'Test submitted', data: { attempt } });
+  const safeAttempt = sanitizeAttemptForStudent(attempt, Boolean(test.isResultPublished));
+  return res.status(200).json({
+    success: true,
+    message: test.isResultPublished
+      ? 'Test submitted'
+      : 'Test submitted successfully. Results will be visible once published by your teacher.',
+    data: { attempt: safeAttempt, resultPublished: Boolean(test.isResultPublished) },
+  });
 };
 
 // @desc  Start a test attempt
@@ -90,11 +115,16 @@ exports.startAttempt = async (req, res) => {
     const test = await MCQTest.findById(req.params.testId);
     if (!test) return errorResponse(res, 'Test not found', 404);
 
-    // Verify batch enrollment (supports single batch or multiple batches)
-    const testBatchIds = [test.batch, ...(test.batches || [])].filter(Boolean);
-    const enrolled = testBatchIds.length <= 1
-      ? await isStudentEnrolledInBatch(req.user._id, test.batch)
-      : Boolean(await Enrollment.findOne({ student: req.user._id, batch: { $in: testBatchIds }, status: 'active' }).select('_id'));
+    // Verify batch enrollment (supports single batch, multiple batches, Enrollment OR StudentProfile.batch)
+    const testBatchIds = [test.batch, ...(test.batches || [])].filter(Boolean).map((b) => b.toString());
+    let enrolled = false;
+    if (testBatchIds.length <= 1) {
+      enrolled = await isStudentEnrolledInBatch(req.user._id, test.batch);
+    } else {
+      const studentBatches = await getStudentBatchIds(req.user._id);
+      const studentBatchSet = new Set(studentBatches.map((id) => id.toString()));
+      enrolled = testBatchIds.some((id) => studentBatchSet.has(id));
+    }
     if (!enrolled) {
       return errorResponse(res, 'You are not enrolled in this test batch', 403);
     }
@@ -242,16 +272,10 @@ exports.getAttemptResult = async (req, res) => {
     const isPublished = Boolean(attempt.test?.isResultPublished);
     const canSeeAnswers = isPublished || ['admin', 'teacher'].includes(req.user.role);
 
-    let safeAttempt = attempt.toObject();
     if (canSeeAnswers) {
       questions = await Question.find({ test: attempt.test._id }).sort('order');
-    } else if (Array.isArray(safeAttempt.answers)) {
-      // Prevent leaking per-question correctness before teacher publishes results
-      safeAttempt.answers = safeAttempt.answers.map((a) => ({
-        question: a.question,
-        selectedOption: a.selectedOption,
-      }));
     }
+    const safeAttempt = sanitizeAttemptForStudent(attempt, canSeeAnswers);
 
     return successResponse(res, { attempt: safeAttempt, questions }, 'Result fetched');
   } catch (err) {
@@ -267,7 +291,10 @@ exports.getMyAttempts = async (req, res) => {
     const attempts = await TestAttempt.find({ student: req.user._id })
       .populate('test', 'title subject batch totalMarks passingPercentage isResultPublished')
       .sort('-createdAt');
-    return successResponse(res, attempts, 'Attempts fetched');
+    const safeAttempts = attempts.map((a) =>
+      sanitizeAttemptForStudent(a, Boolean(a.test?.isResultPublished))
+    );
+    return successResponse(res, safeAttempts, 'Attempts fetched');
   } catch (err) {
     return errorResponse(res, err.message, 500);
   }
@@ -297,4 +324,5 @@ exports.getAllAttempts = async (req, res) => {
 module.exports._internals = {
   computeAttemptDeadlineMs,
   mergeIncomingAnswers,
+  sanitizeAttemptForStudent,
 };

@@ -2,7 +2,7 @@ const MCQTest = require('../models/MCQTest');
 const Question = require('../models/Question');
 const TestAttempt = require('../models/TestAttempt');
 const Enrollment = require('../models/Enrollment');
-const { escapeRegex, isTeacherAssignedToBatch } = require('../utils/security');
+const { escapeRegex, isTeacherAssignedToBatch, getStudentBatchIds } = require('../utils/security');
 const { notifyUsers } = require('../utils/notify');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
 
@@ -76,8 +76,7 @@ exports.getAllTests = async (req, res, next) => {
     if (req.user.role === 'teacher') {
       filter.createdBy = req.user._id;
     } else if (req.user.role === 'student') {
-      const enrollments = await Enrollment.find({ student: req.user._id, status: 'active' }).select('batch');
-      const batchIds = enrollments.map((e) => e.batch);
+      const batchIds = await getStudentBatchIds(req.user._id);
       if (batch) {
         const isEnrolled = batchIds.some((id) => id.toString() === String(batch));
         if (!isEnrolled) {
@@ -133,12 +132,9 @@ exports.getTestById = async (req, res, next) => {
       const testBatchIds = [
         test.batch?._id || test.batch,
         ...((test.batches || []).map((b) => b._id || b)),
-      ].filter(Boolean);
-      const enrolled = await Enrollment.findOne({
-        student: req.user._id,
-        batch: { $in: testBatchIds },
-        status: 'active',
-      });
+      ].filter(Boolean).map((b) => b.toString());
+      const studentBatches = await getStudentBatchIds(req.user._id);
+      const enrolled = studentBatches.some((id) => testBatchIds.includes(id.toString()));
       if (!enrolled) return errorResponse(res, 'Not authorized to view this test', 403);
       if (!['active', 'completed', 'scheduled'].includes(test.status)) {
         return errorResponse(res, 'Test is not available yet', 403);

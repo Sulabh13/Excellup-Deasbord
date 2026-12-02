@@ -5,6 +5,13 @@ const Enrollment = require('../models/Enrollment');
 const User = require('../models/User');
 const StudentProfile = require('../models/StudentProfile');
 const TeacherProfile = require('../models/TeacherProfile');
+const Subject = require('../models/Subject');
+const OnlineCourse = require('../models/OnlineCourse');
+const CourseModule = require('../models/CourseModule');
+const VideoLecture = require('../models/VideoLecture');
+const LectureProgress = require('../models/LectureProgress');
+const Assignment = require('../models/Assignment');
+const AssignmentSubmission = require('../models/AssignmentSubmission');
 const {
   escapeRegex,
   isTeacherAssignedToBatch,
@@ -370,6 +377,192 @@ exports.removeStudentFromBatch = async (req, res, next) => {
 
     if (!enrollment) return errorResponse(res, 'Enrollment not found', 404);
     return successResponse(res, null, 'Student removed from batch successfully');
+  } catch (err) {
+    next(err);
+  }
+};
+
+// @desc    Get student's My Batch curriculum roadmap (modules, topics, topic-wise assignments, progress)
+//          Intentionally omits teacher, schedule, start/end dates, and classmates.
+// @route   GET /api/batches/my/roadmap
+// @access  Private (student)
+exports.getMyBatchRoadmap = async (req, res, next) => {
+  try {
+    const studentId = req.user._id;
+    const [profile, enrollments] = await Promise.all([
+      StudentProfile.findOne({ user: studentId }).populate({
+        path: 'batch',
+        select: 'name batchCode course',
+        populate: { path: 'course', select: 'name code duration description' },
+      }),
+      Enrollment.find({ student: studentId, status: 'active' }).populate({
+        path: 'batch',
+        select: 'name batchCode course',
+        populate: { path: 'course', select: 'name code duration description' },
+      }),
+    ]);
+
+    const activeBatch = profile?.batch || enrollments[0]?.batch || null;
+    const studentBatchIds = await getStudentBatchIds(studentId);
+
+    const batchHeader = activeBatch
+      ? {
+          _id: activeBatch._id,
+          name: activeBatch.name,
+          batchCode: activeBatch.batchCode,
+          course: activeBatch.course
+            ? {
+                _id: activeBatch.course._id,
+                name: activeBatch.course.name,
+                code: activeBatch.course.code,
+                duration: activeBatch.course.duration,
+              }
+            : null,
+        }
+      : null;
+
+    const courseSubjects = batchHeader?.course?._id
+      ? await Subject.find({ course: batchHeader.course._id }).select('name code description').sort({ name: 1 })
+      : [];
+
+    const onlineCourses = await OnlineCourse.find({
+      status: 'published',
+      $or: [
+        { enrolledStudents: studentId },
+        ...(studentBatchIds.length > 0 ? [{ assignedBatches: { $in: studentBatchIds } }] : []),
+      ],
+    })
+      .select('title description level duration categoryName')
+      .sort({ createdAt: 1 });
+
+    const onlineIds = onlineCourses.map((c) => c._id);
+
+    const [modules, lectures, completedProgress, assignments, submissions] = onlineIds.length > 0
+      ? await Promise.all([
+          CourseModule.find({ course: { $in: onlineIds } }).sort({ order: 1, createdAt: 1 }),
+          VideoLecture.find({ course: { $in: onlineIds }, isPublished: true })
+            .select('course module title duration durationMinutes order')
+            .sort({ order: 1, createdAt: 1 }),
+          LectureProgress.find({ student: studentId, course: { $in: onlineIds }, isCompleted: true }).select('lecture'),
+          Assignment.find({ course: { $in: onlineIds }, isActive: true })
+            .select('course module title instructions maxMarks deadline')
+            .sort({ deadline: 1 }),
+          AssignmentSubmission.find({ student: studentId }).select('assignment status marksObtained feedback submittedAt'),
+        ])
+      : [[], [], [], [], []];
+
+    const completedSet = new Set(completedProgress.map((p) => p.lecture.toString()));
+    const submissionMap = new Map(submissions.map((s) => [s.assignment.toString(), s]));
+    const courseTitleMap = new Map(onlineCourses.map((c) => [c._id.toString(), c.title]));
+
+    let foundCurrent = false;
+    const roadmapModules = modules.map((mod, idx) => {
+      const mId = mod._id.toString();
+      const modTopics = lectures
+        .filter((l) => l.module && l.module.toString() === mId)
+        .map((l) => ({
+          _id: l._id,
+          courseId: l.course,
+          title: l.title,
+          duration: l.duration,
+          completed: completedSet.has(l._id.toString()),
+        }));
+
+      const modAssignments = assignments
+        .filter((a) => a.module && a.module.toString() === mId)
+        .map((a) => {
+          const sub = submissionMap.get(a._id.toString()) || null;
+          return {
+            _id: a._id,
+            title: a.title,
+            instructions: a.instructions,
+            maxMarks: a.maxMarks,
+            deadline: a.deadline,
+            mySubmission: sub,
+          };
+        });
+
+      const doneTopics = modTopics.filter((t) => t.completed).length;
+      const doneAssignments = modAssignments.filter((a) => Boolean(a.mySubmission)).length;
+      const totalItems = modTopics.length + modAssignments.length;
+      const completedItems = doneTopics + doneAssignments;
+      const progressPercent = totalItems > 0 ? Math.round((completedItems / totalItems) * 100) : 0;
+
+      const isComplete = totalItems > 0 && completedItems === totalItems;
+      let status = 'upcoming';
+      if (isComplete) {
+        status = 'completed';
+      } else if (!foundCurrent) {
+        status = 'current';
+        foundCurrent = true;
+      }
+
+      return {
+        _id: mod._id,
+        level: idx + 1,
+        courseId: mod.course,
+        courseTitle: courseTitleMap.get(mod.course.toString()) || 'Course',
+        title: mod.title,
+        description: mod.description,
+        topics: modTopics,
+        assignments: modAssignments,
+        completedTopics: doneTopics,
+        totalTopics: modTopics.length,
+        completedAssignments: doneAssignments,
+        totalAssignments: modAssignments.length,
+        progressPercent,
+        status,
+      };
+    });
+
+    const generalTopics = lectures
+      .filter((l) => !l.module)
+      .map((l) => ({
+        _id: l._id,
+        courseId: l.course,
+        courseTitle: courseTitleMap.get(l.course.toString()) || 'Course',
+        title: l.title,
+        duration: l.duration,
+        completed: completedSet.has(l._id.toString()),
+      }));
+
+    const generalAssignments = assignments
+      .filter((a) => !a.module)
+      .map((a) => ({
+        _id: a._id,
+        courseId: a.course,
+        courseTitle: courseTitleMap.get(a.course.toString()) || 'Course',
+        title: a.title,
+        instructions: a.instructions,
+        maxMarks: a.maxMarks,
+        deadline: a.deadline,
+        mySubmission: submissionMap.get(a._id.toString()) || null,
+      }));
+
+    const totalTopicsCount = lectures.length;
+    const completedTopicsCount = lectures.filter((l) => completedSet.has(l._id.toString())).length;
+    const totalAssignmentsCount = assignments.length;
+    const submittedAssignmentsCount = assignments.filter((a) => submissionMap.has(a._id.toString())).length;
+    const totalSteps = totalTopicsCount + totalAssignmentsCount;
+    const doneSteps = completedTopicsCount + submittedAssignmentsCount;
+
+    return successResponse(res, {
+      batch: batchHeader,
+      subjects: courseSubjects,
+      courses: onlineCourses,
+      modules: roadmapModules,
+      generalTopics,
+      generalAssignments,
+      summary: {
+        totalModules: roadmapModules.length,
+        completedModules: roadmapModules.filter((m) => m.status === 'completed').length,
+        totalTopics: totalTopicsCount,
+        completedTopics: completedTopicsCount,
+        totalAssignments: totalAssignmentsCount,
+        submittedAssignments: submittedAssignmentsCount,
+        overallPercent: totalSteps > 0 ? Math.round((doneSteps / totalSteps) * 100) : 0,
+      },
+    });
   } catch (err) {
     next(err);
   }

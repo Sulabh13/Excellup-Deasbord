@@ -148,7 +148,7 @@ exports.getTestResultReport = async (req, res) => {
 
     const attempts = await TestAttempt.find(filter)
       .populate('student', 'name email studentId')
-      .populate('test', 'title totalMarks passingPercentage')
+      .populate('test', 'title totalMarks passingPercentage isResultPublished')
       .sort('-submitTime');
     return successResponse(res, attempts);
   } catch (err) {

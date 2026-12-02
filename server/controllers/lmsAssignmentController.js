@@ -40,6 +40,7 @@ exports.getAllAssignments = async (req, res, next) => {
     const assignments = await Assignment.find(filter)
       .populate('course', 'title thumbnail')
       .populate('batch', 'name batchCode')
+      .populate('module', 'title order')
       .populate('teacher', 'name email avatar')
       .sort({ deadline: 1 });
 
@@ -112,7 +113,7 @@ exports.getAssignmentById = async (req, res, next) => {
 // @access  Private (Admin, Teacher)
 exports.createAssignment = async (req, res, next) => {
   try {
-    const { course, batch, title, instructions, maxMarks, deadline, attachments } = req.body;
+    const { course, batch, module, title, instructions, maxMarks, deadline, attachments } = req.body;
 
     if (!course || !title || !deadline) {
       return errorResponse(res, 'Course, title, and deadline are required', 400);
@@ -128,6 +129,7 @@ exports.createAssignment = async (req, res, next) => {
     const assignment = await Assignment.create({
       course,
       batch: batch || null,
+      module: module || null,
       teacher: req.user._id,
       title,
       instructions: instructions || '',

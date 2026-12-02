@@ -70,7 +70,7 @@ exports.createStudent = async (req, res, next) => {
       course, batch, courseId, batchId, learningMode,
     } = req.body;
 
-    const selectedCourse = course || courseId || null;
+    let selectedCourse = course || courseId || null;
     const selectedBatch = batch || batchId || null;
 
     if (!name || !email || !password) {
@@ -80,7 +80,13 @@ exports.createStudent = async (req, res, next) => {
     const existing = await User.findOne({ email: email.toLowerCase() });
     if (existing) return errorResponse(res, 'Email already in use', 400);
 
-    const studentId = await generateStudentId();
+    // Infer course from batch if only batch was supplied
+    if (!selectedCourse && selectedBatch) {
+      const batchDoc = await Batch.findById(selectedBatch).select('course');
+      if (batchDoc?.course) selectedCourse = batchDoc.course;
+    }
+
+    const studentId = await generateStudentId({ courseId: selectedCourse, batchId: selectedBatch });
 
     const user = await User.create({
       name,

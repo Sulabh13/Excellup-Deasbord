@@ -41,7 +41,7 @@ export const teacherService = {
 }
 
 export const courseService = {
-  getAll: () => api.get('/courses'),
+  getAll: (params) => api.get('/courses', { params }),
   getById: (id) => api.get(`/courses/${id}`),
   create: (data) => api.post('/courses', data),
   update: (id, data) => api.put(`/courses/${id}`, data),
@@ -97,6 +97,10 @@ export const testService = {
 export const questionService = {
   add: (testId, data) => api.post(`/questions/test/${testId}`, data),
   addBulk: (testId, data) => api.post(`/questions/test/${testId}/bulk`, data),
+  importFile: (testId, formData) =>
+    api.post(`/questions/test/${testId}/import-file`, formData, {
+      headers: formData instanceof FormData ? { 'Content-Type': 'multipart/form-data' } : undefined,
+    }),
   getByTest: (testId) => api.get(`/questions/test/${testId}`),
   update: (id, data) => api.put(`/questions/${id}`, data),
   delete: (id) => api.delete(`/questions/${id}`),
@@ -105,7 +109,7 @@ export const questionService = {
 export const attemptService = {
   start: (testId) => api.post(`/test-attempts/start/${testId}`),
   saveAnswers: (attemptId, answers) => api.patch(`/test-attempts/${attemptId}/save`, { answers }),
-  submit: (attemptId) => api.post(`/test-attempts/${attemptId}/submit`),
+  submit: (attemptId, answers) => api.post(`/test-attempts/${attemptId}/submit`, answers ? { answers } : {}),
   getResult: (attemptId) => api.get(`/test-attempts/${attemptId}/result`),
   getMyAttempts: (params) => api.get('/test-attempts/my', { params }),
   getAllAttempts: (testId) => api.get(`/test-attempts/test/${testId}`),
@@ -133,6 +137,32 @@ export const reportService = {
   getTestResults: (params) => api.get('/reports/test-results', { params }),
   exportAttendanceExcel: (params) => api.get('/reports/export/attendance-excel', { params, responseType: 'blob' }),
   exportResultsCSV: (params) => api.get('/reports/export/results-csv', { params, responseType: 'blob' }),
+}
+
+export const userService = {
+  updateProfile: (data) => api.put('/users/profile', data),
+  getAll: (params) => api.get('/users', { params }),
+  update: (id, data) => api.put(`/users/${id}`, data),
+  delete: (id) => api.delete(`/users/${id}`),
+}
+
+export const notificationService = {
+  getAll: (params) => api.get('/notifications', { params }),
+  markRead: (id) => api.patch(`/notifications/${id}/read`),
+  markAllRead: () => api.patch('/notifications/read-all'),
+  delete: (id) => api.delete(`/notifications/${id}`),
+}
+
+export const auditLogService = {
+  getAll: (params) => api.get('/audit-logs', { params }),
+}
+
+export const doubtService = {
+  getTeachers: () => api.get('/doubts/teachers'),
+  getAll: (params) => api.get('/doubts', { params }),
+  create: (data) => api.post('/doubts', data),
+  reply: (id, data) => api.put(`/doubts/${id}/reply`, data),
+  resolve: (id) => api.patch(`/doubts/${id}/resolve`),
 }
 
 export { lmsService } from './lmsService'

@@ -22,7 +22,7 @@ export const financeService = {
 
   // Expenses
   getAllExpenses: (params) => api.get('/finance/expenses', { params }),
-  getExpenseStats: () => api.get('/finance/expenses/stats'),
+  getExpenseStats: (params) => api.get('/finance/expenses/stats', { params }),
   getExpenseCategories: () => api.get('/finance/expenses/categories'),
   createExpense: (data) => api.post('/finance/expenses', data),
   updateExpense: (id, data) => api.put(`/finance/expenses/${id}`, data),
@@ -31,6 +31,13 @@ export const financeService = {
   // Income
   getAllIncome: (params) => api.get('/finance/income', { params }),
   createIncome: (data) => api.post('/finance/income', data),
+
+  // Multi-Branch Projects & Bank Passbook Ledger
+  getBranchProjects: (params) => api.get('/finance/branches/projects', { params }),
+  createBranchProject: (data) => api.post('/finance/branches/projects', data),
+  recordBranchPayment: (id, data) => api.post(`/finance/branches/projects/${id}/pay`, data),
+  deleteBranchProject: (id) => api.delete(`/finance/branches/projects/${id}`),
+  getPassbookLedger: (params) => api.get('/finance/ledger', { params }),
 }
 
 export default financeService

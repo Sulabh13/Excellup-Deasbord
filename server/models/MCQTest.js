@@ -23,6 +23,12 @@ const MCQTestSchema = new mongoose.Schema(
       ref: 'Batch',
       required: [true, 'Batch reference is required'],
     },
+    batches: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Batch',
+      },
+    ],
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
@@ -92,5 +98,9 @@ const MCQTestSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+MCQTestSchema.index({ batch: 1, status: 1 });
+MCQTestSchema.index({ batches: 1, status: 1 });
+MCQTestSchema.index({ createdBy: 1, createdAt: -1 });
 
 module.exports = mongoose.model('MCQTest', MCQTestSchema);

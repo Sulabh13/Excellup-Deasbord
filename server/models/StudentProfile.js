@@ -47,6 +47,11 @@ const StudentProfileSchema = new mongoose.Schema(
       type: Date,
       default: Date.now,
     },
+    learningMode: {
+      type: String,
+      enum: ['offline', 'online', 'hybrid'],
+      default: 'offline',
+    },
     status: {
       type: String,
       enum: ['active', 'inactive', 'graduated'],

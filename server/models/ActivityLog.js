@@ -29,4 +29,7 @@ const ActivityLogSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+ActivityLogSchema.index({ user: 1, createdAt: -1 });
+ActivityLogSchema.index({ action: 1, createdAt: -1 });
+
 module.exports = mongoose.model('ActivityLog', ActivityLogSchema);

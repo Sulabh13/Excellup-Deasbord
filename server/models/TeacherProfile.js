@@ -40,6 +40,16 @@ const TeacherProfileSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+    salary: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    salaryType: {
+      type: String,
+      enum: ['monthly', 'hourly', 'per-batch'],
+      default: 'monthly',
+    },
     joiningDate: {
       type: Date,
       default: Date.now,

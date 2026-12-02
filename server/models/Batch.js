@@ -35,6 +35,20 @@ const BatchSchema = new mongoose.Schema(
       trim: true,
       default: null,
     },
+    scheduleDays: {
+      type: [String],
+      default: [],
+    },
+    startTimeSlot: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    endTimeSlot: {
+      type: String,
+      trim: true,
+      default: null,
+    },
     startDate: {
       type: Date,
       default: null,
@@ -60,5 +74,8 @@ const BatchSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+BatchSchema.index({ teacher: 1, isActive: 1 });
+BatchSchema.index({ course: 1, isActive: 1 });
 
 module.exports = mongoose.model('Batch', BatchSchema);

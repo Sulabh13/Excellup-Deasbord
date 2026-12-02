@@ -79,4 +79,8 @@ const OnlineCourseSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+OnlineCourseSchema.index({ status: 1, teacher: 1 });
+OnlineCourseSchema.index({ enrolledStudents: 1 });
+OnlineCourseSchema.index({ assignedBatches: 1 });
+
 module.exports = mongoose.model('OnlineCourse', OnlineCourseSchema);

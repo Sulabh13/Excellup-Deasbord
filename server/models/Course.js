@@ -30,6 +30,11 @@ const CourseSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+    deliveryMode: {
+      type: String,
+      enum: ['offline', 'online', 'hybrid'],
+      default: 'offline',
+    },
     isActive: {
       type: Boolean,
       default: true,

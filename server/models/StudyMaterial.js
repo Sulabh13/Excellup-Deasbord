@@ -72,4 +72,7 @@ const StudyMaterialSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+StudyMaterialSchema.index({ batch: 1, isActive: 1, createdAt: -1 });
+StudyMaterialSchema.index({ uploadedBy: 1, createdAt: -1 });
+
 module.exports = mongoose.model('StudyMaterial', StudyMaterialSchema);

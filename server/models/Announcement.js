@@ -45,4 +45,6 @@ const AnnouncementSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+AnnouncementSchema.index({ isActive: 1, targetRole: 1, createdAt: -1 });
+
 module.exports = mongoose.model('Announcement', AnnouncementSchema);

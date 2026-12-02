@@ -32,6 +32,19 @@ const ExpenseSchema = new mongoose.Schema(
       default: 'Other Expenses',
       index: true,
     },
+    branch: {
+      type: String,
+      enum: [
+        'Coaching',
+        'Online Learning',
+        'Guest Lecture',
+        'Client Project',
+        'Video Media',
+        'Others',
+      ],
+      default: 'Coaching',
+      index: true,
+    },
     amount: {
       type: Number,
       required: [true, 'Expense amount is required'],

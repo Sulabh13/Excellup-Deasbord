@@ -76,4 +76,6 @@ const TestAttemptSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+TestAttemptSchema.index({ test: 1, student: 1, status: 1 });
+
 module.exports = mongoose.model('TestAttempt', TestAttemptSchema);

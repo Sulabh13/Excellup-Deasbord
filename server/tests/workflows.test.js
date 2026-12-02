@@ -8,12 +8,17 @@ const IncomeTransaction = require('../models/IncomeTransaction');
 const DoubtQuery = require('../models/DoubtQuery');
 const User = require('../models/User');
 const Notification = require('../models/Notification');
+const StudentProfile = require('../models/StudentProfile');
+const Enrollment = require('../models/Enrollment');
 
 const courseController = require('../controllers/courseController');
 const batchController = require('../controllers/batchController');
 const questionController = require('../controllers/questionController');
 const financeBranchController = require('../controllers/financeBranchController');
 const doubtController = require('../controllers/doubtController');
+const testAttemptController = require('../controllers/testAttemptController');
+const generateStudentId = require('../utils/generateStudentId');
+const security = require('../utils/security');
 
 const createMockRes = () => ({
   statusCode: 200,
@@ -304,5 +309,67 @@ describe('New SaaS Workflow Helpers & Controller Logic Tests', () => {
     );
     assert.equal(okReplyRes.statusCode, 200);
     assert.equal(okReplyRes.body.data.status, 'replied');
+  });
+
+  it('generates per-course Student IDs (EX25MERN0001 -> EX26MERN0003 across batches, EX26PYTH0001 for Python)', async () => {
+    stub(Course, 'findById', (id) => ({
+      select: async () =>
+        id === 'course-mern'
+          ? { code: 'MERN-201', name: 'MERN Stack Development' }
+          : { code: 'PYTH-101', name: 'Python Programming' },
+    }));
+
+    // Existing MERN students from batch 1 (even prior year 25) continue sequence in 26
+    stub(StudentProfile, 'find', (q) => ({
+      select: async () =>
+        String(q.studentId?.$regex).includes('MERN')
+          ? [{ studentId: 'EX25MERN0001' }, { studentId: 'EX26MERN0002' }]
+          : [],
+    }));
+    stub(User, 'find', () => ({ select: async () => [] }));
+
+    const nextMern = await generateStudentId({ courseId: 'course-mern', year: 2026 });
+    assert.equal(nextMern, 'EX26MERN0003');
+
+    const firstPython = await generateStudentId({ courseId: 'course-pyth', year: 2026 });
+    assert.equal(firstPython, 'EX26PYTH0001');
+  });
+
+  it('redacts marks, percentage, pass/fail, and correctness for unpublished student test results', () => {
+    const rawAttempt = {
+      _id: 'att-1',
+      totalMarks: 50,
+      obtainedMarks: 42,
+      percentage: 84,
+      isPassed: true,
+      answers: [{ question: 'q1', selectedOption: 1, isCorrect: true, marksAwarded: 5 }],
+    };
+
+    const hidden = testAttemptController._internals.sanitizeAttemptForStudent(rawAttempt, false);
+    assert.equal(hidden.obtainedMarks, null);
+    assert.equal(hidden.percentage, null);
+    assert.equal(hidden.isPassed, null);
+    assert.equal(hidden.totalMarks, null);
+    assert.equal(hidden.answers[0].selectedOption, 1);
+    assert.equal(hidden.answers[0].isCorrect, undefined);
+    assert.equal(hidden.answers[0].marksAwarded, undefined);
+
+    const published = testAttemptController._internals.sanitizeAttemptForStudent(rawAttempt, true);
+    assert.equal(published.obtainedMarks, 42);
+    assert.equal(published.percentage, 84);
+    assert.equal(published.isPassed, true);
+    assert.equal(published.answers[0].isCorrect, true);
+  });
+
+  it('merges Enrollment batches and StudentProfile.batch cleanly in getStudentBatchIds', async () => {
+    stub(Enrollment, 'find', () => ({
+      select: async () => [{ batch: 'batch-a' }, { batch: 'batch-b' }],
+    }));
+    stub(StudentProfile, 'findOne', () => ({
+      select: async () => ({ batch: 'batch-c' }),
+    }));
+
+    const batchIds = await security.getStudentBatchIds('stu-1');
+    assert.deepEqual(batchIds, ['batch-a', 'batch-b', 'batch-c']);
   });
 });

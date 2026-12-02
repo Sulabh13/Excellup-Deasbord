@@ -2,6 +2,7 @@ const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 
 const Enrollment = require('../models/Enrollment');
+const StudentProfile = require('../models/StudentProfile');
 const OnlineCourse = require('../models/OnlineCourse');
 const FeePayment = require('../models/FeePayment');
 const StudentFee = require('../models/StudentFee');
@@ -185,6 +186,9 @@ describe('Controller Authorization, Business Logic & Regression Tests', () => {
       endTime: null,
     }));
     stub(Enrollment, 'findOne', () => ({
+      select: async () => null,
+    }));
+    stub(StudentProfile, 'findOne', () => ({
       select: async () => null,
     }));
 

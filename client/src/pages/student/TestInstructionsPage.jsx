@@ -30,8 +30,8 @@ export default function TestInstructionsPage() {
   if (!test) return null
 
   const now = new Date()
-  const started = new Date(test.startTime) <= now
-  const ended = new Date(test.endTime) < now
+  const started = !test.startTime || new Date(test.startTime) <= now
+  const ended = Boolean(test.endTime) && new Date(test.endTime) < now
 
   return (
     <div className="max-w-2xl mx-auto space-y-6 animate-fade-in">
@@ -66,7 +66,9 @@ export default function TestInstructionsPage() {
             {ended ? 'Test has ended' : started ? 'Test is now active' : 'Test not started yet'}
           </p>
           <p className="text-xs text-gray-500">
-            {new Date(test.startTime).toLocaleString('en-IN')} — {new Date(test.endTime).toLocaleString('en-IN')}
+            {test.startTime ? new Date(test.startTime).toLocaleString('en-IN') : 'Open immediately'}
+            {' — '}
+            {test.endTime ? new Date(test.endTime).toLocaleString('en-IN') : 'No closing deadline'}
           </p>
         </div>
       </div>

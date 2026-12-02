@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { Link } from 'react-router-dom'
 import { authService } from '../../services'
-import { GraduationCap, ArrowLeft } from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 export default function ForgotPasswordPage() {
@@ -27,9 +27,11 @@ export default function ForgotPasswordPage() {
     <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC] px-4">
       <div className="w-full max-w-md">
         <div className="text-center mb-8">
-          <div className="inline-flex w-14 h-14 bg-primary-100 rounded-2xl items-center justify-center mb-4">
-            <GraduationCap className="w-7 h-7 text-primary-600" />
-          </div>
+          <img
+            src="/images/linear-light.svg"
+            alt="Excellup"
+            className="h-8 w-auto object-contain mx-auto mb-4"
+          />
           <h1 className="text-2xl font-bold text-gray-900">Forgot Password</h1>
           <p className="text-gray-500 text-sm mt-1">Enter your email to receive a reset link</p>
         </div>

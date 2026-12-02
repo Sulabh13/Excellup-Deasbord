@@ -58,6 +58,7 @@ export const subjectService = {
 
 export const batchService = {
   getAll: (params) => api.get('/batches', { params }),
+  getMyRoadmap: () => api.get('/batches/my/roadmap'),
   getById: (id) => api.get(`/batches/${id}`),
   create: (data) => api.post('/batches', data),
   update: (id, data) => api.put(`/batches/${id}`, data),

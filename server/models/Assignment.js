@@ -13,6 +13,11 @@ const AssignmentSchema = new mongoose.Schema(
       ref: 'Batch',
       default: null,
     },
+    module: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'CourseModule',
+      default: null,
+    },
     teacher: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',

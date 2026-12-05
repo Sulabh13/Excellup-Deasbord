@@ -32,6 +32,83 @@ const parseCorrectIndex = (val, optsLength) => {
   return -1;
 };
 
+const normalizeCodeSnippet = (raw) => {
+  if (raw === null || raw === undefined) return null;
+  const lines = String(raw).replace(/\r\n?/g, '\n').split('\n');
+  while (lines.length > 0 && lines[0].trim() === '') lines.shift();
+  while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
+  if (lines.length === 0) return null;
+
+  const nonEmpty = lines.filter((l) => l.trim() !== '');
+  const minIndent = nonEmpty.reduce((min, l) => {
+    const match = l.match(/^[ \t]*/);
+    return Math.min(min, match ? match[0].length : 0);
+  }, Infinity);
+
+  const dedented = lines.map((l) =>
+    l.trim() === '' ? '' : l.slice(Number.isFinite(minIndent) ? minIndent : 0).replace(/\s+$/, '')
+  );
+  return dedented.join('\n');
+};
+
+const extractFencedCode = (rawText) => {
+  const str = String(rawText || '').replace(/\r\n?/g, '\n');
+  const match = str.match(/```([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)```/);
+  if (!match) return { questionText: str.trim(), codeSnippet: null, codeLanguage: null };
+  const codeLanguage = match[1] ? match[1].trim() : null;
+  const codeSnippet = normalizeCodeSnippet(match[2]);
+  const questionText = str.replace(match[0], '').replace(/\n{3,}/g, '\n\n').trim();
+  return { questionText, codeSnippet, codeLanguage };
+};
+
+const looksLikeCodeLine = (rawLine) => {
+  const trimmed = String(rawLine || '').trim();
+  if (!trimmed) return false;
+  if (/^[ \t]{2,}/.test(rawLine)) return true;
+  if (/^(def |class |for |while |if |elif |else:|try:|except|finally:|with |import |from |return\b|print\s*\(|let |const |var |function |console\.|public |private |#include|SELECT\b|CREATE\b)/i.test(trimmed)) {
+    return true;
+  }
+  return /[={};<>]|\w+\([^)]*\)/.test(trimmed) && !trimmed.endsWith('?');
+};
+
+const firstDefined = (...vals) =>
+  vals.find((v) => v !== undefined && v !== null && String(v).trim() !== '');
+
+const splitPromptAndUnfencedCode = (rawText) => {
+  const normalized = String(rawText || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
+  if (!normalized.includes('\n')) {
+    return { questionText: normalized, codeSnippet: null };
+  }
+
+  const lines = normalized.split('\n');
+  const blankIdx = lines.findIndex((l, idx) => idx > 0 && l.trim() === '');
+  if (blankIdx > 0) {
+    const afterBlank = lines.slice(blankIdx + 1);
+    const nonEmptyAfter = afterBlank.filter((l) => l.trim() !== '');
+    if (
+      nonEmptyAfter.length > 0 &&
+      (nonEmptyAfter.some((l) => looksLikeCodeLine(l)) || !nonEmptyAfter[nonEmptyAfter.length - 1].trim().endsWith('?'))
+    ) {
+      return {
+        questionText: lines.slice(0, blankIdx).join(' ').replace(/\s+/g, ' ').trim(),
+        codeSnippet: normalizeCodeSnippet(afterBlank.join('\n')),
+      };
+    }
+  }
+
+  const firstCodeIdx = lines.findIndex((l, idx) => idx > 0 && looksLikeCodeLine(l));
+  if (firstCodeIdx > 0) {
+    return {
+      questionText: lines.slice(0, firstCodeIdx).join(' ').replace(/\s+/g, ' ').trim(),
+      codeSnippet: normalizeCodeSnippet(lines.slice(firstCodeIdx).join('\n')),
+    };
+  }
+
+  return { questionText: normalized, codeSnippet: null };
+};
+
+const QUESTION_HEADER_RE = /^(?:Q(?:uestion)?(?:\s*#?\d+)?\s*[:.)]|(?=\d+[.)]\s+\S)\d+[.)])\s*/i;
+
 const parseQuestionRows = (rows, testId) => {
   const questions = [];
   const errors = [];
@@ -43,29 +120,49 @@ const parseQuestionRows = (rows, testId) => {
     });
 
     const lineNum = index + 2;
-    const qText = row.questiontext || row.question || row.q;
-    const o1 = row.option1 || row.a || row['option a'];
-    const o2 = row.option2 || row.b || row['option b'];
-    const o3 = row.option3 || row.c || row['option c'];
-    const o4 = row.option4 || row.d || row['option d'];
-    const corr = row.correctoption || row.correct || row.answer || row.ans;
+    const rawQText = firstDefined(row.questiontext, row.question, row.q);
+    const rawCode = firstDefined(row.codesnippet, row.code_snippet, row.code);
+    const rawLang = firstDefined(row.codelanguage, row.code_language, row.language, row.lang);
+    const o1 = firstDefined(row.option1, row.a, row['option a']);
+    const o2 = firstDefined(row.option2, row.b, row['option b']);
+    const o3 = firstDefined(row.option3, row.c, row['option c']);
+    const o4 = firstDefined(row.option4, row.d, row['option d']);
+    const corr = firstDefined(row.correctoption, row.correct, row.answer, row.ans);
 
-    if (!qText || !o1 || !o2 || !corr) {
+    if ((rawQText === undefined && rawCode === undefined) || o1 === undefined || o2 === undefined || corr === undefined) {
       errors.push({ line: lineNum, reason: 'Missing questionText, option1/option2, or correctOption' });
       return;
     }
 
-    const rawOpts = [o1, o2, o3, o4].map((x) => String(x || '').trim()).filter(Boolean);
+    const rawOpts = [o1, o2, o3, o4]
+      .filter((x) => x !== undefined && x !== null && String(x).trim() !== '')
+      .map((x) => String(x).trim());
     const correctIdx = parseCorrectIndex(corr, rawOpts.length);
     if (rawOpts.length < 2 || correctIdx < 0) {
       errors.push({ line: lineNum, reason: 'Invalid options or correctOption (use 1-4 or A-D)' });
       return;
     }
 
+    let questionText = String(rawQText || '').trim();
+    let codeSnippet = normalizeCodeSnippet(rawCode);
+    let codeLanguage = rawLang ? String(rawLang).trim() : null;
+
+    if (!codeSnippet && questionText.includes('```')) {
+      const extracted = extractFencedCode(questionText);
+      questionText = extracted.questionText;
+      codeSnippet = extracted.codeSnippet;
+      codeLanguage = codeLanguage || extracted.codeLanguage;
+    }
+    if (!questionText && codeSnippet) {
+      questionText = 'Evaluate the following code:';
+    }
+
     const opts = rawOpts.map((text, idx) => ({ text, isCorrect: idx === correctIdx }));
     questions.push({
       test: testId,
-      questionText: String(qText).trim(),
+      questionText,
+      codeSnippet,
+      codeLanguage,
       options: opts,
       marks: parseInt(row.marks, 10) || 1,
       explanation: row.explanation ? String(row.explanation).trim() : null,
@@ -76,9 +173,71 @@ const parseQuestionRows = (rows, testId) => {
   return { questions, errors };
 };
 
+const splitQuestionBlocks = (text) => {
+  const rawLines = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
+  const blocks = [];
+  let current = [];
+  let hasAns = false;
+  let inFence = false;
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const rawLine = rawLines[i];
+    const trimmed = rawLine.trim();
+
+    if (inFence) {
+      current.push(rawLine);
+      if (/^```/.test(trimmed)) inFence = false;
+      continue;
+    }
+    if (/^```/.test(trimmed)) {
+      inFence = true;
+      current.push(rawLine);
+      continue;
+    }
+
+    if (trimmed === '') {
+      if (current.length === 0) continue;
+
+      let j = i + 1;
+      while (j < rawLines.length && rawLines[j].trim() === '') j += 1;
+      const nextTrimmed = j < rawLines.length ? rawLines[j].trim() : '';
+
+      const nextIsNewQ = QUESTION_HEADER_RE.test(nextTrimmed);
+      const nextIsMeta = /^(MARKS?|EXP|EXPLANATION|LANG|LANGUAGE|CODE_LANG)\s*[:=]\s*/i.test(nextTrimmed);
+
+      if (!nextTrimmed || nextIsNewQ || (hasAns && !nextIsMeta)) {
+        blocks.push(current);
+        current = [];
+        hasAns = false;
+      } else {
+        current.push('');
+      }
+      continue;
+    }
+
+    if (current.length > 0 && hasAns && QUESTION_HEADER_RE.test(trimmed)) {
+      blocks.push(current);
+      current = [];
+      hasAns = false;
+    }
+
+    current.push(rawLine);
+    if (/^(ANS|ANSWER|CORRECT)\s*[:=]\s*/i.test(trimmed)) {
+      hasAns = true;
+    }
+  }
+
+  if (current.length > 0) {
+    blocks.push(current);
+  }
+  return blocks;
+};
+
 /**
  * Parse structured plain-text format (.txt):
  * Q: Question text...
+ *
+ * optional multi-line / indented code snippet (or CODE: / ```python ... ```)
  * A) Option 1
  * B) Option 2
  * C) Option 3
@@ -88,39 +247,112 @@ const parseQuestionRows = (rows, testId) => {
  * EXP: Optional explanation
  */
 const parseQuestionText = (text, testId) => {
-  const blocks = String(text || '')
-    .replace(/\r\n/g, '\n')
-    .split(/\n\s*\n+/)
-    .map((b) => b.trim())
-    .filter(Boolean);
+  const blocks = splitQuestionBlocks(text);
 
   const questions = [];
   const errors = [];
 
-  blocks.forEach((block, idx) => {
-    const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
-    let questionText = '';
+  blocks.forEach((rawLines, idx) => {
+    const promptLines = [];
+    const codeLines = [];
+    let codeLanguage = null;
+    let explicitCodeMode = false;
+    let inFence = false;
+    let afterBlankBeforeOptions = false;
+    let seenOptions = false;
+
     const optsMap = {};
     let ans = '';
     let marks = 1;
     let explanation = null;
 
-    lines.forEach((line) => {
-      if (/^(Q\d*|Question)\s*[:.)]\s*/i.test(line)) {
-        questionText = line.replace(/^(Q\d*|Question)\s*[:.)]\s*/i, '').trim();
-      } else if (/^[A-D]\s*[).:]\s*/i.test(line)) {
-        const key = line[0].toUpperCase();
-        optsMap[key] = line.replace(/^[A-D]\s*[).:]\s*/i, '').trim();
-      } else if (/^(ANS|ANSWER|CORRECT)\s*[:=]\s*/i.test(line)) {
-        ans = line.replace(/^(ANS|ANSWER|CORRECT)\s*[:=]\s*/i, '').trim();
-      } else if (/^MARKS?\s*[:=]\s*/i.test(line)) {
-        marks = parseInt(line.replace(/^MARKS?\s*[:=]\s*/i, '').trim(), 10) || 1;
-      } else if (/^(EXP|EXPLANATION)\s*[:=]\s*/i.test(line)) {
-        explanation = line.replace(/^(EXP|EXPLANATION)\s*[:=]\s*/i, '').trim();
-      } else if (!questionText) {
-        questionText = line;
+    rawLines.forEach((rawLine) => {
+      const trimmed = rawLine.trim();
+
+      if (inFence) {
+        if (/^```/.test(trimmed)) {
+          inFence = false;
+        } else {
+          codeLines.push(rawLine);
+        }
+        return;
+      }
+
+      if (!seenOptions && /^```/.test(trimmed)) {
+        inFence = true;
+        const fenceLang = trimmed.slice(3).trim();
+        if (fenceLang && !codeLanguage) codeLanguage = fenceLang;
+        return;
+      }
+
+      if (trimmed === '') {
+        if (!seenOptions) {
+          if (explicitCodeMode || codeLines.length > 0) {
+            codeLines.push('');
+          } else if (promptLines.length > 0) {
+            afterBlankBeforeOptions = true;
+          }
+        }
+        return;
+      }
+
+      const upperOptMatch =
+        trimmed.match(/^([A-D])\s*[).]\s*(.*)$/) ||
+        trimmed.match(/^([A-D])\s*:\s+(.*)$/) ||
+        trimmed.match(/^\(([A-D])\)\s*(.*)$/i);
+      const lowerOptMatch = !/^\s/.test(rawLine) ? trimmed.match(/^([a-d])\s*\)\s*(.*)$/i) : null;
+      const optMatch = upperOptMatch || lowerOptMatch;
+
+      if (QUESTION_HEADER_RE.test(trimmed) && !seenOptions && !explicitCodeMode && codeLines.length === 0 && promptLines.length === 0) {
+        const body = trimmed.replace(QUESTION_HEADER_RE, '').trim();
+        if (body) promptLines.push(body);
+      } else if (/^CODE(?:\s*\(([^)]+)\)|\s+([a-zA-Z0-9_+-]+))?\s*[:=]\s*(.*)$/i.test(trimmed) && !seenOptions) {
+        const match = trimmed.match(/^CODE(?:\s*\(([^)]+)\)|\s+([a-zA-Z0-9_+-]+))?\s*[:=]\s*(.*)$/i);
+        explicitCodeMode = true;
+        const lang = (match?.[1] || match?.[2] || '').trim();
+        if (lang) codeLanguage = lang;
+        if (match?.[3]) codeLines.push(match[3]);
+      } else if (/^(CODE_LANG|LANG|LANGUAGE)\s*[:=]\s*/i.test(trimmed)) {
+        codeLanguage = trimmed.replace(/^(CODE_LANG|LANG|LANGUAGE)\s*[:=]\s*/i, '').trim() || null;
+      } else if (optMatch) {
+        seenOptions = true;
+        explicitCodeMode = false;
+        const key = optMatch[1].toUpperCase();
+        optsMap[key] = (optMatch[2] || '').trim();
+      } else if (/^(ANS|ANSWER|CORRECT)\s*[:=]\s*/i.test(trimmed)) {
+        seenOptions = true;
+        explicitCodeMode = false;
+        ans = trimmed.replace(/^(ANS|ANSWER|CORRECT)\s*[:=]\s*/i, '').trim();
+      } else if (/^MARKS?\s*[:=]\s*/i.test(trimmed)) {
+        marks = parseInt(trimmed.replace(/^MARKS?\s*[:=]\s*/i, '').trim(), 10) || 1;
+      } else if (/^(EXP|EXPLANATION)\s*[:=]\s*/i.test(trimmed)) {
+        explanation = trimmed.replace(/^(EXP|EXPLANATION)\s*[:=]\s*/i, '').trim();
+      } else if (!seenOptions) {
+        if (
+          explicitCodeMode ||
+          afterBlankBeforeOptions ||
+          codeLines.length > 0 ||
+          (promptLines.length > 0 && looksLikeCodeLine(rawLine))
+        ) {
+          codeLines.push(rawLine);
+        } else {
+          promptLines.push(trimmed);
+        }
       }
     });
+
+    let questionText = promptLines.join(' ').trim();
+    let codeSnippet = normalizeCodeSnippet(codeLines.join('\n'));
+
+    if (!codeSnippet && questionText.includes('```')) {
+      const extracted = extractFencedCode(questionText);
+      questionText = extracted.questionText;
+      codeSnippet = extracted.codeSnippet;
+      codeLanguage = codeLanguage || extracted.codeLanguage;
+    }
+    if (!questionText && codeSnippet) {
+      questionText = 'Evaluate the following code:';
+    }
 
     const optKeys = ['A', 'B', 'C', 'D'].filter((k) => optsMap[k]);
     const correctIdx = parseCorrectIndex(ans, optKeys.length);
@@ -133,6 +365,8 @@ const parseQuestionText = (text, testId) => {
     questions.push({
       test: testId,
       questionText,
+      codeSnippet,
+      codeLanguage,
       options: optKeys.map((k, i) => ({ text: optsMap[k], isCorrect: i === correctIdx })),
       marks,
       explanation,
@@ -143,15 +377,36 @@ const parseQuestionText = (text, testId) => {
   return { questions, errors };
 };
 
+const prepareQuestionContent = ({ questionText, codeSnippet, codeLanguage }) => {
+  let text = questionText !== undefined && questionText !== null ? String(questionText).replace(/^\uFEFF/, '').trim() : undefined;
+  let snippet = codeSnippet !== undefined ? normalizeCodeSnippet(codeSnippet) : undefined;
+  let lang = codeLanguage !== undefined ? (String(codeLanguage || '').trim() || null) : undefined;
+
+  if (!snippet && typeof text === 'string' && text.includes('```')) {
+    const extracted = extractFencedCode(text);
+    text = extracted.questionText || (extracted.codeSnippet ? 'Evaluate the following code:' : text);
+    snippet = extracted.codeSnippet;
+    if (!lang && extracted.codeLanguage) lang = extracted.codeLanguage;
+  } else if (!snippet && typeof text === 'string' && text.includes('\n')) {
+    const split = splitPromptAndUnfencedCode(text);
+    if (split.codeSnippet) {
+      text = split.questionText || 'Evaluate the following code:';
+      snippet = split.codeSnippet;
+    }
+  }
+
+  return { questionText: text, codeSnippet: snippet, codeLanguage: lang };
+};
+
 // @desc    Add a question to a test
 // @route   POST /api/questions/test/:testId
 // @access  Private (admin, teacher)
 exports.addQuestion = async (req, res, next) => {
   try {
     const test = req.params.testId || req.body.testId || req.body.test;
-    const { questionText, questionImage, options, explanation, marks, negativeMarks, order } = req.body;
+    const { questionText, codeSnippet, codeLanguage, questionImage, options, explanation, marks, negativeMarks, order } = req.body;
 
-    if (!test || !questionText || !Array.isArray(options) || options.length < 2) {
+    if (!test || (!questionText && !codeSnippet) || !Array.isArray(options) || options.length < 2) {
       return errorResponse(res, 'test, questionText, and at least 2 options are required', 400);
     }
 
@@ -162,10 +417,19 @@ exports.addQuestion = async (req, res, next) => {
       return errorResponse(res, 'Not authorized to add questions to this test', 403);
     }
 
+    const prepared = prepareQuestionContent({ questionText: questionText || 'Evaluate the following code:', codeSnippet, codeLanguage });
+
     const question = await Question.create({
-      test, questionText, questionImage: questionImage || null, options,
-      explanation: explanation || null, marks: marks ?? 1,
-      negativeMarks: negativeMarks ?? 0, order: order ?? 0,
+      test,
+      questionText: prepared.questionText,
+      codeSnippet: prepared.codeSnippet ?? null,
+      codeLanguage: prepared.codeLanguage ?? null,
+      questionImage: questionImage || null,
+      options,
+      explanation: explanation || null,
+      marks: marks ?? 1,
+      negativeMarks: negativeMarks ?? 0,
+      order: order ?? 0,
     });
 
     await syncTestTotals(testDoc);
@@ -194,11 +458,17 @@ exports.addBulkQuestions = async (req, res, next) => {
       return errorResponse(res, 'Not authorized', 403);
     }
 
-    const questionsWithTest = questions.map((q, idx) => ({
-      ...q,
-      test: testId,
-      order: q.order !== undefined ? q.order : idx,
-    }));
+    const questionsWithTest = questions.map((q, idx) => {
+      const prepared = prepareQuestionContent(q);
+      return {
+        ...q,
+        questionText: prepared.questionText ?? q.questionText,
+        codeSnippet: prepared.codeSnippet ?? null,
+        codeLanguage: prepared.codeLanguage ?? null,
+        test: testId,
+        order: q.order !== undefined ? q.order : idx,
+      };
+    });
 
     const created = await Question.insertMany(questionsWithTest);
     await syncTestTotals(testDoc);
@@ -262,9 +532,12 @@ exports.updateQuestion = async (req, res, next) => {
       return errorResponse(res, 'Not authorized to update this question', 403);
     }
 
-    const { questionText, questionImage, options, explanation, marks, negativeMarks, order } = req.body;
+    const { questionText, codeSnippet, codeLanguage, questionImage, options, explanation, marks, negativeMarks, order } = req.body;
+    const prepared = prepareQuestionContent({ questionText, codeSnippet, codeLanguage });
     const updates = {};
-    if (questionText !== undefined) updates.questionText = questionText;
+    if (prepared.questionText !== undefined) updates.questionText = prepared.questionText;
+    if (prepared.codeSnippet !== undefined) updates.codeSnippet = prepared.codeSnippet;
+    if (prepared.codeLanguage !== undefined) updates.codeLanguage = prepared.codeLanguage;
     if (questionImage !== undefined) updates.questionImage = questionImage;
     if (options !== undefined) updates.options = options;
     if (explanation !== undefined) updates.explanation = explanation;
@@ -375,11 +648,11 @@ exports.importQuestionsFile = async (req, res, next) => {
     } else if (req.file) {
       const name = (req.file.originalname || '').toLowerCase();
       if (name.endsWith('.csv')) {
-        const csvStr = req.file.buffer.toString('utf8');
+        const csvStr = req.file.buffer.toString('utf8').replace(/^\uFEFF/, '');
         const parsed = Papa.parse(csvStr.trim(), {
           header: true,
           skipEmptyLines: true,
-          transformHeader: (h) => h.trim(),
+          transformHeader: (h) => h.replace(/^\uFEFF/, '').trim(),
         });
         result = parseQuestionRows(parsed.data || [], testId);
       } else if (name.endsWith('.xlsx')) {
@@ -419,10 +692,11 @@ exports.importQuestionsFile = async (req, res, next) => {
 
     await Question.insertMany(result.questions);
     await syncTestTotals(testDoc);
+    const withCodeCount = result.questions.filter((q) => Boolean(q.codeSnippet)).length;
 
     return successResponse(
       res,
-      { imported: result.questions.length, errors: result.errors },
+      { imported: result.questions.length, withCodeCount, errors: result.errors },
       `${result.questions.length} questions imported successfully`
     );
   } catch (err) {
@@ -434,4 +708,6 @@ exports._internals = {
   parseQuestionRows,
   parseQuestionText,
   parseCorrectIndex,
+  normalizeCodeSnippet,
+  prepareQuestionContent,
 };

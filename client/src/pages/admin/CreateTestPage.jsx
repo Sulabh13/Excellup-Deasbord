@@ -5,6 +5,8 @@ import { useNavigate } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import Breadcrumbs from '../../components/ui/Breadcrumbs'
 import BulkQuestionImporter from '../../components/tests/BulkQuestionImporter'
+import CodeSnippetBlock from '../../components/tests/CodeSnippetBlock'
+import { resolveQuestionContent } from '../../utils/questionFormat'
 import { CheckCircle, ChevronRight, ChevronLeft, Pencil, Trash2, Calendar, Clock } from 'lucide-react'
 import toast from 'react-hot-toast'
 
@@ -133,6 +135,9 @@ export default function CreateTestPage() {
 
   // Step 2: Add or Update Question (Google Forms style)
   const onSaveQuestion = async (data) => {
+    if (!data.questionText?.trim() && !data.codeSnippet?.trim()) {
+      return toast.error('Please enter a question or code snippet')
+    }
     const options = [0, 1, 2, 3].map((i) => ({
       text: (data[`option_${i}`] || '').trim(),
       isCorrect: i === correctOption,
@@ -142,7 +147,9 @@ export default function CreateTestPage() {
     setSaving(true)
     try {
       const qPayload = {
-        questionText: data.questionText,
+        questionText: (data.questionText || '').trim() || 'Evaluate the following code:',
+        codeSnippet: data.codeSnippet || null,
+        codeLanguage: data.codeLanguage || null,
         options,
         explanation: data.explanation || null,
         marks: Number(data.marks) || 1,
@@ -157,7 +164,17 @@ export default function CreateTestPage() {
         toast.success('Question added!')
       }
       await reloadQuestions()
-      resetQ({ marks: 1 })
+      resetQ({
+        questionText: '',
+        codeSnippet: '',
+        codeLanguage: '',
+        explanation: '',
+        marks: 1,
+        option_0: '',
+        option_1: '',
+        option_2: '',
+        option_3: '',
+      })
       setCorrectOption(0)
     } catch (err) {
       toast.error(err.response?.data?.message || 'Error saving question')
@@ -169,6 +186,8 @@ export default function CreateTestPage() {
   const startEditQuestion = (q) => {
     setEditingQuestionId(q._id)
     setValQ('questionText', q.questionText)
+    setValQ('codeSnippet', q.codeSnippet || '')
+    setValQ('codeLanguage', q.codeLanguage || '')
     setValQ('marks', q.marks || 1)
     setValQ('explanation', q.explanation || '')
     q.options.forEach((opt, i) => setValQ(`option_${i}`, opt.text))
@@ -179,7 +198,17 @@ export default function CreateTestPage() {
 
   const cancelEditQuestion = () => {
     setEditingQuestionId(null)
-    resetQ({ marks: 1 })
+    resetQ({
+      questionText: '',
+      codeSnippet: '',
+      codeLanguage: '',
+      explanation: '',
+      marks: 1,
+      option_0: '',
+      option_1: '',
+      option_2: '',
+      option_3: '',
+    })
     setCorrectOption(0)
   }
 
@@ -435,7 +464,34 @@ export default function CreateTestPage() {
             <form onSubmit={hsQ(onSaveQuestion)} className="space-y-4">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Question *</label>
-                <textarea {...regQ('questionText', { required: 'Required' })} rows={2} className="input-field" placeholder="Type your question..." />
+                <textarea {...regQ('questionText')} rows={2} className="input-field" placeholder="Type your question (or paste code below / after a blank line)..." />
+              </div>
+              <div className="grid sm:grid-cols-4 gap-3">
+                <div className="sm:col-span-3">
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Code Snippet <span className="text-gray-400 font-normal">(Optional — preserves indentation)</span>
+                  </label>
+                  <textarea
+                    {...regQ('codeSnippet')}
+                    rows={4}
+                    className="input-field font-mono text-xs"
+                    placeholder={"x = 4\nif x > 2:\n    print('Yes')"}
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Language</label>
+                  <select {...regQ('codeLanguage')} className="input-field text-sm">
+                    <option value="">Auto / Generic</option>
+                    <option value="python">Python</option>
+                    <option value="javascript">JavaScript</option>
+                    <option value="c">C</option>
+                    <option value="cpp">C++</option>
+                    <option value="java">Java</option>
+                    <option value="sql">SQL</option>
+                    <option value="html">HTML</option>
+                    <option value="css">CSS</option>
+                  </select>
+                </div>
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-2">Options (click radio to mark correct answer)</label>
@@ -468,14 +524,25 @@ export default function CreateTestPage() {
           {questions.length > 0 && (
             <div className="space-y-3">
               <h3 className="font-semibold text-gray-900">Added Questions ({questions.length})</h3>
-              {questions.map((q, i) => (
+              {questions.map((q, i) => {
+                const { prompt, codeSnippet, codeLanguage } = resolveQuestionContent(q)
+                return (
                 <div key={q._id} className={`card p-4 border-l-4 ${editingQuestionId === q._id ? 'border-l-amber-500 bg-amber-50/30' : 'border-l-primary-500'}`}>
                   <div className="flex items-start justify-between gap-3">
-                    <div className="flex-1">
-                      <p className="font-medium text-gray-900 text-sm">
+                    <div className="flex-1 min-w-0">
+                      <p className="font-medium text-gray-900 text-sm whitespace-pre-wrap">
                         <span className="text-primary-600 font-bold mr-2">Q{i + 1}.</span>
-                        {q.questionText}
+                        {prompt}
                       </p>
+                      {codeSnippet && (
+                        <CodeSnippetBlock
+                          code={codeSnippet}
+                          language={codeLanguage}
+                          compact
+                          showCopy
+                          className="mt-2"
+                        />
+                      )}
                       <div className="grid sm:grid-cols-2 gap-1.5 mt-2">
                         {q.options.map((o, j) => (
                           <span key={j} className={`text-xs px-2.5 py-1 rounded-lg ${o.isCorrect ? 'bg-green-100 text-green-800 font-semibold' : 'bg-gray-50 text-gray-600'}`}>
@@ -495,7 +562,8 @@ export default function CreateTestPage() {
                     </div>
                   </div>
                 </div>
-              ))}
+                )
+              })}
             </div>
           )}
         </div>

@@ -5,6 +5,8 @@ import Modal from '../../components/ui/Modal'
 import ConfirmDialog from '../../components/ui/ConfirmDialog'
 import Breadcrumbs from '../../components/ui/Breadcrumbs'
 import BulkQuestionImporter from '../../components/tests/BulkQuestionImporter'
+import CodeSnippetBlock from '../../components/tests/CodeSnippetBlock'
+import { resolveQuestionContent } from '../../utils/questionFormat'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { Plus, Pencil, Trash2, ArrowLeft, CheckCircle, Upload } from 'lucide-react'
@@ -23,7 +25,7 @@ export default function QuestionsPage() {
   const [showImporter, setShowImporter] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(null)
   const [correctOption, setCorrectOption] = useState(0)
-  const { register, handleSubmit, reset, setValue, formState: { errors } } = useForm()
+  const { register, handleSubmit, reset, formState: { errors } } = useForm()
 
   const fetchData = useCallback(async () => {
     setLoading(true)
@@ -44,19 +46,36 @@ export default function QuestionsPage() {
   }, [fetchData])
 
   const openAdd = () => {
-    reset({ marks: 1 })
+    reset({
+      questionText: '',
+      codeSnippet: '',
+      codeLanguage: '',
+      explanation: '',
+      marks: 1,
+      option_0: '',
+      option_1: '',
+      option_2: '',
+      option_3: '',
+    })
     setCorrectOption(0)
     setModal({ type: 'add', data: null })
   }
 
   const openEdit = (q) => {
-    setModal({ type: 'edit', data: q })
-    setValue('questionText', q.questionText)
-    setValue('explanation', q.explanation || '')
-    setValue('marks', q.marks || 1)
-    q.options.forEach((o, i) => setValue(`option_${i}`, o.text))
-    const corr = q.options.findIndex((o) => o.isCorrect)
+    reset({
+      questionText: q.questionText || '',
+      codeSnippet: q.codeSnippet || '',
+      codeLanguage: q.codeLanguage || '',
+      explanation: q.explanation || '',
+      marks: q.marks || 1,
+      option_0: q.options?.[0]?.text || '',
+      option_1: q.options?.[1]?.text || '',
+      option_2: q.options?.[2]?.text || '',
+      option_3: q.options?.[3]?.text || '',
+    })
+    const corr = (q.options || []).findIndex((o) => o.isCorrect)
     setCorrectOption(corr >= 0 ? corr : 0)
+    setModal({ type: 'edit', data: q })
   }
 
   const closeModal = () => {
@@ -68,13 +87,18 @@ export default function QuestionsPage() {
   const buildPayload = (data) => ({
     test: testId,
     testId,
-    questionText: data.questionText,
+    questionText: (data.questionText || '').trim() || 'Evaluate the following code:',
+    codeSnippet: data.codeSnippet || null,
+    codeLanguage: data.codeLanguage || null,
     explanation: data.explanation,
     marks: Number(data.marks) || 1,
     options: [0, 1, 2, 3].map((i) => ({ text: data[`option_${i}`] || '', isCorrect: i === correctOption })),
   })
 
   const onSubmit = async (data) => {
+    if (!data.questionText?.trim() && !data.codeSnippet?.trim()) {
+      return toast.error('Please enter a question or code snippet')
+    }
     if (!data.option_0 || !data.option_1 || !data.option_2 || !data.option_3) {
       return toast.error('All 4 options are required')
     }
@@ -148,13 +172,26 @@ export default function QuestionsPage() {
             <p>No questions yet. Click &quot;Add Question&quot; or &quot;Bulk Upload&quot; to start.</p>
           </div>
         ) : (
-          questions.map((q, idx) => (
+          questions.map((q, idx) => {
+            const { prompt, codeSnippet, codeLanguage } = resolveQuestionContent(q)
+            return (
             <div key={q._id} className="card">
               <div className="flex items-start justify-between gap-4">
-                <div className="flex-1">
-                  <div className="flex items-center gap-2 mb-2">
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-start gap-2 mb-2">
                     <span className="w-7 h-7 bg-primary-100 text-primary-700 rounded-lg flex items-center justify-center text-sm font-bold flex-shrink-0">{idx + 1}</span>
-                    <p className="font-medium text-gray-900">{q.questionText}</p>
+                    <div className="flex-1 min-w-0">
+                      <p className="font-medium text-gray-900 whitespace-pre-wrap">{prompt}</p>
+                      {codeSnippet && (
+                        <CodeSnippetBlock
+                          code={codeSnippet}
+                          language={codeLanguage}
+                          compact
+                          showCopy
+                          className="mt-2"
+                        />
+                      )}
+                    </div>
                   </div>
                   <div className="grid sm:grid-cols-2 gap-2 ml-9">
                     {q.options.map((o, i) => (
@@ -176,7 +213,8 @@ export default function QuestionsPage() {
                 </div>
               </div>
             </div>
-          ))
+            )
+          })
         )}
       </div>
 
@@ -184,8 +222,35 @@ export default function QuestionsPage() {
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">Question Text *</label>
-            <textarea {...register('questionText', { required: 'Required' })} rows={3} className="input-field" placeholder="Enter your question..." />
+            <textarea {...register('questionText')} rows={3} className="input-field" placeholder="Enter your question (you can also paste code below or after a blank line)..." />
             {errors.questionText && <p className="text-red-500 text-xs mt-1">{errors.questionText.message}</p>}
+          </div>
+          <div className="grid sm:grid-cols-4 gap-3">
+            <div className="sm:col-span-3">
+              <label className="block text-sm font-medium text-gray-700 mb-1">
+                Code Snippet <span className="text-gray-400 font-normal">(Optional — preserves indentation)</span>
+              </label>
+              <textarea
+                {...register('codeSnippet')}
+                rows={4}
+                className="input-field font-mono text-xs"
+                placeholder={"x = 4\nif x > 2:\n    print('Yes')"}
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Language</label>
+              <select {...register('codeLanguage')} className="input-field text-sm">
+                <option value="">Auto / Generic</option>
+                <option value="python">Python</option>
+                <option value="javascript">JavaScript</option>
+                <option value="c">C</option>
+                <option value="cpp">C++</option>
+                <option value="java">Java</option>
+                <option value="sql">SQL</option>
+                <option value="html">HTML</option>
+                <option value="css">CSS</option>
+              </select>
+            </div>
           </div>
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-3">Options (select the correct answer)</label>

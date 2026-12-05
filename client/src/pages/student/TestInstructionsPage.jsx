@@ -23,7 +23,7 @@ export default function TestInstructionsPage() {
 
   const handleStart = () => {
     if (!agreed) return toast.error('Please agree to the instructions')
-    navigate(`/student/tests/${testId}/attempt`)
+    navigate(`/student/tests/${testId}/attempt`, { replace: true })
   }
 
   if (loading) return <div className="flex justify-center py-20"><div className="w-10 h-10 border-4 border-primary-600 border-t-transparent rounded-full animate-spin" /></div>
@@ -90,11 +90,12 @@ export default function TestInstructionsPage() {
       <div className="card bg-amber-50 border border-amber-100">
         <h3 className="font-semibold text-amber-800 mb-3">General Rules</h3>
         <ul className="text-sm text-amber-700 space-y-1.5">
-          <li>• Do not refresh or close the browser during the test.</li>
+          <li>• Once you start, the rest of the portal is locked until you submit or quit.</li>
+          <li>• The back button and menu will ask you to submit or quit. You cannot open other pages in between.</li>
           <li>• Your answers are auto-saved every 30 seconds.</li>
           <li>• The test will auto-submit when the timer reaches zero.</li>
+          <li>• Quitting saves your answers. The timer keeps running and you can resume until time is up.</li>
           <li>• You cannot re-attempt unless allowed by the teacher.</li>
-          <li>• All answers are validated and marks calculated on the server.</li>
         </ul>
       </div>
 

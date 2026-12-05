@@ -152,6 +152,9 @@ export default function OnlineTestsPage() {
             const t = item
             const isAttempted = attemptedTestIds.includes(t._id.toString())
             const attempt = getAttemptForTest(t._id)
+            const inProgress = myAttempts.find(
+              (a) => a.status === 'in-progress' && a.test?._id?.toString() === t._id.toString()
+            )
             const isActive = activeTab === 'active'
 
             return (
@@ -190,9 +193,15 @@ export default function OnlineTestsPage() {
                       variant="primary"
                       size="sm"
                       rightIcon={ChevronRight}
-                      onClick={() => navigate(`/student/tests/${t._id}/instructions`)}
+                      onClick={() =>
+                        navigate(
+                          inProgress
+                            ? `/student/tests/${t._id}/attempt`
+                            : `/student/tests/${t._id}/instructions`
+                        )
+                      }
                     >
-                      Start Test
+                      {inProgress ? 'Resume Test' : 'Start Test'}
                     </Button>
                   )}
                   {isActive && isAttempted && (

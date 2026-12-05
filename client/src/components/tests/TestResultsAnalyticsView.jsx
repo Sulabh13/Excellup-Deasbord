@@ -9,6 +9,8 @@ import {
   MinusCircle, Eye, Download, ToggleLeft, ToggleRight, ClipboardCheck
 } from 'lucide-react'
 import toast from 'react-hot-toast'
+import CodeSnippetBlock from './CodeSnippetBlock'
+import { resolveQuestionContent } from '../../utils/questionFormat'
 
 export default function TestResultsAnalyticsView({
   initialTestId = '',
@@ -366,6 +368,7 @@ export default function TestResultsAnalyticsView({
                   const selectedIdx = ans?.selectedOption
                   const isUnanswered = selectedIdx === undefined || selectedIdx === null
                   const isRight = Boolean(ans?.isCorrect)
+                  const { prompt, codeSnippet, codeLanguage } = resolveQuestionContent(q)
 
                   return (
                     <div
@@ -379,10 +382,21 @@ export default function TestResultsAnalyticsView({
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2 mb-2.5">
-                        <p className="text-sm font-semibold text-gray-900">
-                          <span className="text-primary-600 mr-1.5">Q{idx + 1}.</span>
-                          {q.questionText}
-                        </p>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-semibold text-gray-900 whitespace-pre-wrap">
+                            <span className="text-primary-600 mr-1.5">Q{idx + 1}.</span>
+                            {prompt}
+                          </p>
+                          {codeSnippet && (
+                            <CodeSnippetBlock
+                              code={codeSnippet}
+                              language={codeLanguage}
+                              compact
+                              showCopy
+                              className="mt-2"
+                            />
+                          )}
+                        </div>
                         <div className="flex items-center gap-1.5 flex-shrink-0">
                           <span className="text-xs font-semibold text-gray-500 tabular-nums">
                             {ans?.marksAwarded ?? 0}/{q.marks || 1}m

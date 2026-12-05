@@ -1,29 +1,38 @@
-import { useState } from 'react'
+import { useState, useRef } from 'react'
 import { questionService } from '../../services'
-import { Upload, Download, FileSpreadsheet, FileText, CheckCircle2 } from 'lucide-react'
+import { Upload, Download, FileSpreadsheet, FileText, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 const SAMPLE_CSV = [
-  'questionText,option1,option2,option3,option4,correctOption,marks,explanation',
-  '"Which keyword defines a function in Python?",function,def,func,define,2,2,"Python uses def to define functions"',
-  '"What is the output of typeof [] in JavaScript?",array,object,list,undefined,B,1,"Arrays are objects in JavaScript"',
+  'questionText,codeSnippet,codeLanguage,option1,option2,option3,option4,correctOption,marks,explanation',
+  '"Which keyword defines a function in Python?",,,function,def,func,define,2,2,"Python uses def to define functions"',
+  '"What is the output of the following code?","x = 4\ny = x\nx = 9\nprint(y)",python,4,9,13,Error,A,1,"y keeps the value 4 assigned earlier"',
 ].join('\n')
 
-const SAMPLE_TXT = `Q: Which hook manages state in React?
-A) useEffect
-B) useState
-C) useRef
-D) useMemo
-ANS: B
-MARKS: 2
-EXP: useState manages local component state.
+const SAMPLE_TXT = `Q: What is the output of the following code?
 
-Q: Which HTTP method is idempotent for updating a full resource?
-A) POST
-B) PUT
-C) PATCH
-D) CONNECT
-ANS: B
+x = 4
+y = x
+x = 9
+print(y)
+A) 4
+B) 9
+C) 13
+D) Error
+ANS: A
+MARKS: 1
+
+Q: What is printed by the following code?
+
+if 10 > 5:
+    print('Yes')
+else:
+    print('No')
+A) Yes
+B) No
+C) 10
+D) Error
+ANS: A
 MARKS: 1`
 
 export default function BulkQuestionImporter({ testId, onImported }) {
@@ -31,6 +40,9 @@ export default function BulkQuestionImporter({ testId, onImported }) {
   const [file, setFile] = useState(null)
   const [rawText, setRawText] = useState('')
   const [uploading, setUploading] = useState(false)
+  const [skippedErrors, setSkippedErrors] = useState([])
+  const [importError, setImportError] = useState('')
+  const fileInputRef = useRef(null)
 
   const downloadCsvTemplate = () => {
     const blob = new Blob([SAMPLE_CSV], { type: 'text/csv;charset=utf-8;' })
@@ -61,6 +73,8 @@ export default function BulkQuestionImporter({ testId, onImported }) {
     }
 
     setUploading(true)
+    setSkippedErrors([])
+    setImportError('')
     try {
       let res
       if (mode === 'file') {
@@ -70,16 +84,21 @@ export default function BulkQuestionImporter({ testId, onImported }) {
       } else {
         res = await questionService.importFile(testId, { rawText })
       }
-      const { imported, errors = [] } = res.data?.data || {}
-      toast.success(`Imported ${imported} question${imported === 1 ? '' : 's'}!`)
+      const { imported, withCodeCount = 0, errors = [] } = res.data?.data || {}
+      const codeSuffix = withCodeCount > 0 ? ` (${withCodeCount} with code formatting)` : ''
+      toast.success(`Imported ${imported} question${imported === 1 ? '' : 's'}${codeSuffix}!`)
       if (errors.length > 0) {
-        toast(`${errors.length} row(s) skipped due to format issues`, { icon: '⚠️' })
+        setSkippedErrors(errors)
+        toast(`${errors.length} block(s)/row(s) skipped due to format issues`, { icon: '⚠️' })
       }
       setFile(null)
+      if (fileInputRef.current) fileInputRef.current.value = ''
       setRawText('')
       onImported?.()
     } catch (err) {
-      toast.error(err.response?.data?.message || 'Import failed')
+      const msg = err.response?.data?.message || 'Import failed'
+      setImportError(msg)
+      toast.error(msg)
     } finally {
       setUploading(false)
     }
@@ -128,13 +147,20 @@ export default function BulkQuestionImporter({ testId, onImported }) {
         <div className="bg-white border-2 border-dashed border-gray-200 rounded-xl p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="text-xs text-gray-600">
             <input
+              ref={fileInputRef}
               type="file"
               accept=".csv,.xlsx,.txt"
-              onChange={(e) => setFile(e.target.files?.[0] || null)}
+              onChange={(e) => {
+                setFile(e.target.files?.[0] || null)
+                setImportError('')
+              }}
               className="text-xs file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-primary-50 file:text-primary-700 hover:file:bg-primary-100"
             />
-            <p className="text-[11px] text-gray-400 mt-1.5">
-              Excel/CSV columns: <code>questionText, option1, option2, option3, option4, correctOption (1-4 or A-D), marks, explanation</code>
+            <p className="text-[11px] text-gray-500 mt-1.5">
+              Excel/CSV columns: <code>questionText, codeSnippet (optional), codeLanguage (optional), option1–4, correctOption (1-4 or A-D), marks, explanation</code>
+            </p>
+            <p className="text-[11px] text-gray-500 mt-0.5">
+              TXT format supports multi-line &amp; indented code after <code>Q:</code> (or inside <code>```python ... ```</code> / <code>CODE:</code>) right before options <code>A)–D)</code>.
             </p>
           </div>
           <button
@@ -157,7 +183,7 @@ export default function BulkQuestionImporter({ testId, onImported }) {
           />
           <div className="flex items-center justify-between">
             <span className="text-[11px] text-gray-500 flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Separate each question block by a blank line.
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Code blocks between <code>Q:</code> and <code>A)</code> preserve indentation automatically.
             </span>
             <button
               type="button"
@@ -168,6 +194,28 @@ export default function BulkQuestionImporter({ testId, onImported }) {
               <Upload className="w-4 h-4" /> {uploading ? 'Importing...' : 'Parse & Import'}
             </button>
           </div>
+        </div>
+      )}
+
+      {importError && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 flex items-start gap-2">
+          <XCircle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+          <span>{importError}</span>
+        </div>
+      )}
+
+      {skippedErrors.length > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
+          <p className="font-semibold flex items-center gap-1.5">
+            <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0" />
+            {skippedErrors.length} skipped item{skippedErrors.length === 1 ? '' : 's'}:
+          </p>
+          <ul className="list-disc pl-5 space-y-0.5 text-[11px] text-amber-800">
+            {skippedErrors.slice(0, 5).map((e, i) => (
+              <li key={i}>Line/Block {e.line}: {e.reason}</li>
+            ))}
+            {skippedErrors.length > 5 && <li>…and {skippedErrors.length - 5} more</li>}
+          </ul>
         </div>
       )}
     </div>

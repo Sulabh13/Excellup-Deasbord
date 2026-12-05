@@ -100,7 +100,7 @@ export const questionService = {
   addBulk: (testId, data) => api.post(`/questions/test/${testId}/bulk`, data),
   importFile: (testId, formData) =>
     api.post(`/questions/test/${testId}/import-file`, formData, {
-      headers: formData instanceof FormData ? { 'Content-Type': 'multipart/form-data' } : undefined,
+      headers: formData instanceof FormData ? { 'Content-Type': undefined } : undefined,
     }),
   getByTest: (testId) => api.get(`/questions/test/${testId}`),
   update: (id, data) => api.put(`/questions/${id}`, data),

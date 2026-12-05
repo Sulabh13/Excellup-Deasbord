@@ -151,6 +151,103 @@ describe('New SaaS Workflow Helpers & Controller Logic Tests', () => {
     assert.equal(questions[0].explanation, 'useState holds reactive local state.');
   });
 
+  it('parses TXT blocks containing blank-line separated & indented code snippets accurately', () => {
+    const pythonTxt = [
+      'Q: What is the output of the following code?',
+      '',
+      'x = 4',
+      'y = x',
+      'x = 9',
+      'print(y)',
+      'A) 4',
+      'B) 9',
+      'C) 13',
+      'D) Error',
+      'ANS: A',
+      'MARKS: 1',
+      '',
+      'Q: If x = 4, what is printed by the following code?',
+      '',
+      'if x > 5:',
+      "    print('A')",
+      'else:',
+      '    if x > 2:',
+      "        print('B')",
+      '    else:',
+      "        print('C')",
+      'A) A',
+      'B) B',
+      'C) C',
+      'D) Nothing',
+      'ANS: B',
+      'MARKS: 2',
+      '',
+      'Q: Evaluate fenced snippet:',
+      '```javascript',
+      'const arr = [1, 2];',
+      'console.log(arr.length);',
+      '```',
+      'A) 1',
+      'B) 2',
+      'ANS: B',
+    ].join('\n');
+
+    const { questions, errors } = questionController._internals.parseQuestionText(pythonTxt, 'test-py');
+    assert.equal(errors.length, 0);
+    assert.equal(questions.length, 3);
+    assert.equal(questions[0].questionText, 'What is the output of the following code?');
+    assert.equal(questions[0].codeSnippet, 'x = 4\ny = x\nx = 9\nprint(y)');
+    assert.equal(questions[1].codeSnippet, "if x > 5:\n    print('A')\nelse:\n    if x > 2:\n        print('B')\n    else:\n        print('C')");
+    assert.equal(questions[1].marks, 2);
+    assert.equal(questions[2].codeLanguage, 'javascript');
+    assert.equal(questions[2].codeSnippet, 'const arr = [1, 2];\nconsole.log(arr.length);');
+  });
+
+  it('parses CSV rows with codeSnippet and codeLanguage columns', () => {
+    const { questions, errors } = questionController._internals.parseQuestionRows(
+      [
+        {
+          questionText: 'What does this Python snippet print?',
+          codeSnippet: 'for i in range(2):\n    print(i)',
+          codeLanguage: 'python',
+          option1: '0 1',
+          option2: '1 2',
+          option3: '0 1 2',
+          option4: 'Error',
+          correctOption: 'A',
+          marks: '2',
+        },
+      ],
+      'test-csv-code'
+    );
+    assert.equal(errors.length, 0);
+    assert.equal(questions.length, 1);
+    assert.equal(questions[0].codeSnippet, 'for i in range(2):\n    print(i)');
+    assert.equal(questions[0].codeLanguage, 'python');
+  });
+
+  it('extracts unfenced multi-line code from manual questionText and strips UTF-8 BOM in TXT', () => {
+    const manual = questionController._internals.prepareQuestionContent({
+      questionText: "What is the output of the following code?\n\nx = 4\nif x > 2:\n    print('Yes')",
+    });
+    assert.equal(manual.questionText, 'What is the output of the following code?');
+    assert.equal(manual.codeSnippet, "x = 4\nif x > 2:\n    print('Yes')");
+
+    const bomTxt = '\uFEFFQ: Output?\n\nx = 0\nprint(x)\nA) 0\nB) 1\nANS: A\nMARKS: 1';
+    const { questions, errors } = questionController._internals.parseQuestionText(bomTxt, 'test-bom');
+    assert.equal(errors.length, 0);
+    assert.equal(questions.length, 1);
+    assert.equal(questions[0].questionText, 'Output?');
+    assert.equal(questions[0].codeSnippet, 'x = 0\nprint(x)');
+
+    const csvZero = questionController._internals.parseQuestionRows(
+      [{ questionText: 'What is bool(0)?', option1: 0, option2: 1, correctOption: 'A' }],
+      'test-zero'
+    );
+    assert.equal(csvZero.errors.length, 0);
+    assert.equal(csvZero.questions[0].options[0].text, '0');
+  });
+
   it('builds chronological passbook ledger entries without duplicating mirrored FeePayments', () => {
     const { entries, summary } = financeBranchController._internals.buildPassbookEntries({
       incomes: [

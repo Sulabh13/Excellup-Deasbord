@@ -10,17 +10,12 @@ export default function LoginPage() {
   const navigate = useNavigate()
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
-  const { register, handleSubmit, setValue, formState: { errors } } = useForm({
+  const { register, handleSubmit, formState: { errors } } = useForm({
     defaultValues: {
       identifier: '',
       password: '',
     },
   })
-
-  const fillCredentials = (identifier, password) => {
-    setValue('identifier', identifier, { shouldValidate: true, shouldDirty: true })
-    setValue('password', password, { shouldValidate: true, shouldDirty: true })
-  }
 
   const onSubmit = async (data) => {
     setLoading(true)
@@ -110,7 +105,7 @@ export default function LoginPage() {
                 type="text"
                 {...register('identifier', { required: 'Email or Student ID is required' })}
                 className="input-field"
-                placeholder="admin@excellup.com or EXC-2024-001"
+                placeholder="Email or Student ID"
               />
               {errors.identifier && <p className="text-red-500 text-xs mt-1">{errors.identifier.message}</p>}
             </div>
@@ -152,36 +147,6 @@ export default function LoginPage() {
               ) : 'Sign In'}
             </button>
           </form>
-
-          <div className="mt-8 p-4 bg-purple-50 rounded-xl border border-purple-100">
-            <p className="text-xs font-semibold text-purple-700 mb-2">⚡ Quick Fill Demo Credentials</p>
-            <div className="space-y-1.5 text-xs">
-              <button
-                type="button"
-                onClick={() => fillCredentials('admin@excellup.com', 'Admin@123')}
-                className="w-full text-left p-2 rounded-lg bg-white/70 hover:bg-white border border-purple-100 text-purple-900 transition-all flex items-center justify-between"
-              >
-                <span>🔑 <strong>Admin:</strong> admin@excellup.com</span>
-                <span className="text-[11px] px-2 py-0.5 bg-purple-100 rounded text-purple-700">Fill</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => fillCredentials('teacher@excellup.com', 'Teacher@123')}
-                className="w-full text-left p-2 rounded-lg bg-white/70 hover:bg-white border border-purple-100 text-purple-900 transition-all flex items-center justify-between"
-              >
-                <span>👩‍🏫 <strong>Teacher:</strong> teacher@excellup.com</span>
-                <span className="text-[11px] px-2 py-0.5 bg-purple-100 rounded text-purple-700">Fill</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => fillCredentials('student@excellup.com', 'Student@123')}
-                className="w-full text-left p-2 rounded-lg bg-white/70 hover:bg-white border border-purple-100 text-purple-900 transition-all flex items-center justify-between"
-              >
-                <span>🎓 <strong>Student:</strong> student@excellup.com</span>
-                <span className="text-[11px] px-2 py-0.5 bg-purple-100 rounded text-purple-700">Fill</span>
-              </button>
-            </div>
-          </div>
 
           <p className="text-center text-xs text-gray-400 mt-6">
             © 2024 Excellup Coding Classes, Balaghat, MP

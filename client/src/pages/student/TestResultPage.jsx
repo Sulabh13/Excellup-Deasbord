@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react'
 import { attemptService } from '../../services'
 import { useParams, useNavigate } from 'react-router-dom'
 import { CheckCircle, XCircle, MinusCircle, Award, ArrowLeft, Clock } from 'lucide-react'
+import CodeSnippetBlock from '../../components/tests/CodeSnippetBlock'
+import { resolveQuestionContent } from '../../utils/questionFormat'
 import toast from 'react-hot-toast'
 
 export default function TestResultPage() {
@@ -132,12 +134,23 @@ export default function TestResultPage() {
             const selectedIdx = myAns?.selectedOption
             const isCorrect = myAns?.isCorrect
             const isUnanswered = selectedIdx === undefined || selectedIdx === null
+            const { prompt, codeSnippet, codeLanguage } = resolveQuestionContent(q)
 
             return (
               <div key={q._id} className={`card border-l-4 ${isCorrect ? 'border-l-green-500' : isUnanswered ? 'border-l-gray-300' : 'border-l-red-500'}`}>
                 <div className="flex items-start gap-3 mb-3">
                   <span className="w-7 h-7 rounded-full bg-gray-100 flex items-center justify-center text-xs font-bold text-gray-600 flex-shrink-0">{idx + 1}</span>
-                  <p className="font-medium text-gray-900">{q.questionText}</p>
+                  <div className="flex-1 min-w-0">
+                    <p className="font-medium text-gray-900 whitespace-pre-wrap">{prompt}</p>
+                    {codeSnippet && (
+                      <CodeSnippetBlock
+                        code={codeSnippet}
+                        language={codeLanguage}
+                        showCopy
+                        className="mt-2.5"
+                      />
+                    )}
+                  </div>
                   <div className="ml-auto flex-shrink-0">
                     {isCorrect ? <CheckCircle className="w-5 h-5 text-green-500" /> : isUnanswered ? <MinusCircle className="w-5 h-5 text-gray-400" /> : <XCircle className="w-5 h-5 text-red-500" />}
                   </div>

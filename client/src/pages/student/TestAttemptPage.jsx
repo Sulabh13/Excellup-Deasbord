@@ -2,6 +2,8 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { attemptService } from '../../services'
 import { useParams, useNavigate, useBeforeUnload } from 'react-router-dom'
 import { Flag, ChevronLeft, ChevronRight, Send } from 'lucide-react'
+import CodeSnippetBlock from '../../components/tests/CodeSnippetBlock'
+import { resolveQuestionContent } from '../../utils/questionFormat'
 import toast from 'react-hot-toast'
 
 export default function TestAttemptPage() {
@@ -175,6 +177,7 @@ export default function TestAttemptPage() {
   }
 
   const currentQ = questions[currentIdx]
+  const currentContent = resolveQuestionContent(currentQ)
   const answered = Object.keys(answers).filter((id) => answers[id] !== undefined).length
   const isLowTime = timeLeft < 300
 
@@ -208,7 +211,16 @@ export default function TestAttemptPage() {
                     <Flag className="w-4 h-4" /> {flagged[currentQ._id] ? 'Flagged' : 'Flag'}
                   </button>
                 </div>
-                <p className="text-gray-900 font-medium text-base leading-relaxed mb-6">{currentQ.questionText}</p>
+                <p className="text-gray-900 font-medium text-base leading-relaxed whitespace-pre-wrap mb-4">
+                  {currentContent.prompt}
+                </p>
+                {currentContent.codeSnippet && (
+                  <CodeSnippetBlock
+                    code={currentContent.codeSnippet}
+                    language={currentContent.codeLanguage}
+                    className="mb-6"
+                  />
+                )}
                 <div className="space-y-3">
                   {currentQ.options?.map((opt, i) => (
                     <button

@@ -27,6 +27,15 @@ const QuestionSchema = new mongoose.Schema(
       required: [true, 'Question text is required'],
       trim: true,
     },
+    codeSnippet: {
+      type: String,
+      default: null,
+    },
+    codeLanguage: {
+      type: String,
+      trim: true,
+      default: null,
+    },
     questionImage: {
       type: String,
       default: null,
